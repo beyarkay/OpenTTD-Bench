@@ -34,12 +34,26 @@ A JSON object. Fields the agent can rely on at protocol version 1:
 | `revenue_last_turn`, `costs_last_turn`, `profit_last_turn` | Last turn's flow |
 | `map` | `width`, `height`, `terrain` (row strings), `terrain_codes` |
 | `goal` | The scenario's stated objective |
-| `vehicles`, `stations`, `depots` | Owned assets, with ids |
-| `industries`, `towns` | Sources and sinks, with `served_by` |
+| `vehicles` | Owned fleet: `vehicle_id`, `kind`, `engine_id`, `tile`, `orders`, `cargo`, speed, reliability, age, profit, `in_depot`, `stopped` |
+| `stations` | Owned stations: `station_id`, `name`, `tile`, `kinds` (a list — OpenTTD merges adjacent stops into one station), `kind` (the first), `waiting`, `ratings` |
+| `depots` | Owned depots: `depot_id`, `tile`, `kind`, `mode` |
+| `industries` | Sources and sinks: `industry_id`, `name`, `tile`, `accepts`, `produces` (a block per cargo: `last_month`, `transported`, `waiting`) |
+| `towns` | `town_id`, `name`, `tile`, `population`, `houses`, `rating` |
 | `competitors` | Rivals' **public** figures only |
-| `available_engines` | What can be bought this year |
-| `construction_costs` | Every price the agent needs to budget |
+| `available_engines` | What can be bought this year: `engine_id`, `name`, `kind`, `mode`, `cargo`, `capacity`, `cost`, `running_cost`, `max_speed`, `reliability` |
+| `terrain_legend` | What each one-character terrain code means |
 | `recent_events` | World events from recent turns |
+
+Two things this observation does **not** carry, stated here because their absence
+shapes what an agent can plan:
+
+- **No price list.** OpenTTD quotes construction costs by attempting the build, so
+  an agent budgets from engine `cost` and from what its accepted actions charged,
+  not from a table.
+- **No catchment or connectivity.** Stations do not report which industries and
+  towns they cover, nor which other stations they reach. Coverage has to be
+  inferred from distance, and whether two stations are connected has to be
+  inferred from whether vehicles between them actually deliver.
 
 `map.terrain` is a list of strings, one per row: the class of tile `[x, y]` is
 `map.terrain[y][x]`. Withholding it would test guessing rather than planning — a

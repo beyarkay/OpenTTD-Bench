@@ -398,9 +398,33 @@ function OpenTTDBenchBridge::BuildStations(unused) {
         out = out + "{\"station_id\":" + station;
         out = out + ",\"name\":\"" + Escape(GSBaseStation.GetName(station)) + "\"";
         out = out + ",\"tile\":[" + GSMap.GetTileX(tile) + "," + GSMap.GetTileY(tile) + "]";
+        out = out + ",\"kinds\":" + StationKinds(station);
         out = out + ",\"waiting\":" + StationCargo(station);
         out = out + ",\"ratings\":" + StationRatings(station);
         out = out + "}";
+    }
+    return out + "]";
+}
+
+/* Which kinds of stop this station has. A list rather than a single value
+ * because OpenTTD merges adjacent stops into one station: a bus stop and a truck
+ * stop side by side share a station_id and both kinds are true of it.
+ *
+ * Without this the observation says an agent owns a station but not what can call
+ * there, so it cannot tell a dock from a bus stop except by remembering what it
+ * built -- and after a resume there is nothing to remember. */
+function OpenTTDBenchBridge::StationKinds(station) {
+    local kinds = [];
+    if (GSStation.HasStationType(station, GSStation.STATION_TRAIN)) kinds.append("RAIL");
+    if (GSStation.HasStationType(station, GSStation.STATION_BUS_STOP)) kinds.append("BUS");
+    if (GSStation.HasStationType(station, GSStation.STATION_TRUCK_STOP)) kinds.append("TRUCK");
+    if (GSStation.HasStationType(station, GSStation.STATION_AIRPORT)) kinds.append("AIRPORT");
+    if (GSStation.HasStationType(station, GSStation.STATION_DOCK)) kinds.append("DOCK");
+
+    local out = "[";
+    foreach (index, kind in kinds) {
+        if (index > 0) out = out + ",";
+        out = out + "\"" + kind + "\"";
     }
     return out + "]";
 }

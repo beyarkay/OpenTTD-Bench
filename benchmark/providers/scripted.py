@@ -266,7 +266,14 @@ class HeuristicProvider(Provider):
     def _staff_routes(
         self, state: dict[str, Any], budget: int, rng: DeterministicRNG
     ) -> tuple[list[dict[str, Any]], str]:
-        """Buy vehicles for a connected pair of stations nobody is serving."""
+        """Buy vehicles for a connected pair of stations nobody is serving.
+
+        Currently a no-op against OpenTTD, and honestly so: it needs ``supplies``
+        and ``connected_to`` on a station, neither of which the bridge reports --
+        OpenTTD has no notion of two stations being "connected" short of asking
+        the pathfinder. Until the observation can answer that, the baseline
+        reaches this step, finds nothing, and falls through to expanding.
+        """
         served = {
             order["station_id"]
             for vehicle in state.get("vehicles", [])
@@ -284,7 +291,7 @@ class HeuristicProvider(Provider):
 
         stations = {station["station_id"]: station for station in state.get("stations", [])}
         for station in state.get("stations", []):
-            if station["station_id"] in served or station["kind"] != "TRUCK":
+            if station.get("station_id") in served or station.get("kind") != "TRUCK":
                 continue
             for other_id in station.get("connected_to") or []:
                 other = stations.get(other_id)
@@ -301,7 +308,7 @@ class HeuristicProvider(Provider):
                 # point at it, so buying a full complement for a station with
                 # nothing waiting just adds running cost for years. Waiting cargo
                 # is the one observable that tells the difference.
-                waiting = int((station.get("cargo_waiting") or {}).get(cargo[0], 0))
+                waiting = int((station.get("waiting") or {}).get(cargo[0], 0))
                 if waiting < engine["capacity"]:
                     continue
                 affordable = int(budget // max(1, engine["cost"]))
