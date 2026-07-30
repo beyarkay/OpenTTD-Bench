@@ -15,7 +15,10 @@
 
 class OpenTTDBench extends GSInfo {
     function GetAuthor()      { return "OpenTTD-Bench"; }
-    function GetName()        { return "OpenTTD-Bench Bridge"; }
+    /* Single token, no spaces: OpenTTD's ini reader truncates a [game_scripts]
+     * key at the first space, so a name like "OpenTTD-Bench Bridge" is looked up
+     * as "OpenTTD-Bench" and silently removed from the list. */
+    function GetName()        { return "OpenTTD-Bench-Bridge"; }
     function GetShortName()   { return "OBBR"; }
     function GetDescription() {
         return "Exposes structured game state over the admin port and executes " +

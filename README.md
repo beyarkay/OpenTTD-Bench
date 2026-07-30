@@ -156,6 +156,7 @@ benchmark/
   replay/            reader, reconstruction/verification, static viewer
   dashboard/         per-run report, cross-run leaderboard, charts, CSS
   openttd/game/      the GameScript bridge (Squirrel)
+  openttd/ai/        the seat AI, which exists only to found a company
   docs/              protocol, reproducibility, scoring, versioning, and more
 configs/             ready-made run configurations
 scripts/             fetch_openttd.sh, documentation generation
@@ -168,6 +169,10 @@ tests/               determinism, providers, actions, metrics, runner, replay, r
 python -m pip install pytest        # the only development dependency
 python -m pytest tests -q
 python scripts/generate_reference_docs.py --check
+
+# The live OpenTTD test: launches a real server and simulates a month (~1 minute).
+scripts/fetch_openttd.sh
+OPENTTD_BENCH_LIVE=1 python -m pytest tests/test_openttd.py -q
 ```
 
 The benchmark itself has **no third-party runtime dependencies** — which is why
@@ -178,10 +183,24 @@ with nothing installed.
 ## Status
 
 The reference simulator (`sim`) is complete and is what the reproducibility claims
-are made about. The real-OpenTTD adapter is a **preview**: the headless server,
-admin-port protocol and configuration are verified against a live 14.1 build, but
-the GameScript bridge's state extraction and action execution are not yet verified
-end-to-end, so `OpenTTDEnvironment.reset` refuses to run without `allow_preview`.
-Producing numbers that looked comparable with `sim` results but were not would be
-worse than refusing. The verification table is in
+are made about.
+
+The real-OpenTTD adapter now **closes the loop against a live 14.1 build**: the
+GameScript bridge loads, all ten state sections extract cleanly, terrain pages and
+caches, and all 20 actions reach the game — a verified run builds two truck
+stations and a depot, lays road, buys a truck with orders, renames, terraforms,
+demolishes, and advances a month with the vehicle moving. `tests/test_openttd.py`
+runs that episode against a real server (`OPENTTD_BENCH_LIVE=1`).
+
+It is still marked **preview** and still refuses to run without `allow_preview`,
+for two reasons that are not bugs:
+
+- **Speed.** OpenTTD runs in real time — about two seconds per simulated day, so a
+  96-turn episode takes over an hour before any model latency. The simulator runs
+  the same episode in under a second.
+- **Determinism.** Reproducibility there is only ever "same binary, same platform",
+  and savegames are not portable, so resume cannot work.
+
+Those are exactly why the reference simulator exists. Full verification table and
+the four traps that cost the most time are in
 [openttd-setup.md](benchmark/docs/openttd-setup.md).

@@ -26,13 +26,28 @@ the environment changes nothing above `benchmark.env.base.Environment`.
 | `poll` / update subscriptions | **Verified** — `SERVER_DATE` decoded |
 | `ping` / `pong` | **Verified** |
 | Config required to open the admin listener | **Verified** — see the trap below |
-| GameScript bridge: state extraction | **Written, not verified end-to-end** |
-| GameScript bridge: action execution | **Written, not verified end-to-end** |
+| GameScript loads and answers | **Verified** — ping → pong over the admin port |
+| Chunked JSON, both directions | **Verified** — multi-chunk state reassembles |
+| State extraction, all ten sections | **Verified** — finance, map, vehicles, stations, depots, towns, industries, engines, competitors, cargo, with zero reported failures |
+| Terrain paging | **Verified** — 64 rows of a 64×64 map fetched and cached in 0.4s |
+| Action execution | **Verified** — all 20 verbs reach the game; stations, depot, road, loan, rename, terraform, demolish and a vehicle purchase with orders all succeeded |
+| Turn advance | **Verified** — 30 in-game days per turn, state re-read afterwards |
 | Checkpoint / resume | **Not implemented** — savegames are not portable |
+| Determinism across builds | **Not claimed** — see below |
 
-Because the closed loop is unverified, `OpenTTDEnvironment.reset` **refuses to run**
-unless `allow_preview` is set. It would be worse to produce numbers that look
-comparable with `sim` results and are not.
+`OpenTTDEnvironment.reset` still **refuses to run** unless `allow_preview` is set,
+and that is now a statement about *comparability* rather than about whether the
+loop works. Two things keep this environment out of published results:
+
+1. **Speed.** OpenTTD runs in real time: roughly two seconds per simulated day, so
+   a 30-day turn takes about a minute and a 96-turn episode over an hour — before
+   any model latency. A 22-scenario, 5-seed suite is days of wall time. The
+   reference simulator runs the same episode in under a second.
+2. **Determinism.** Reproducibility here is only ever "same binary, same platform",
+   which is weaker than what the benchmark claims elsewhere, and savegames are not
+   portable so resume cannot work.
+
+Neither is a bug to be fixed; they are why `sim` exists.
 
 ## The trap that costs an afternoon
 
@@ -68,6 +83,36 @@ without one it exits with `Failed to find a graphics set` before opening any por
 
 `benchmark.env.openttd.process.OpenTTDServer` writes both files correctly, and its
 startup error message names this cause first, because it is nearly always the cause.
+
+## The seat AI, and why a GameScript alone is not enough
+
+A GameScript can build inside `GSCompanyMode` — but only if the company *exists*,
+and a dedicated server with no human clients **has no companies at all**. Nothing
+in the GameScript API founds one, and no console command does either: companies are
+created when a client joins or when an AI starts.
+
+So the benchmark ships a second script, `benchmark/openttd/ai/openttd_bench_seat`,
+whose entire job is to found a company and then sleep forever. The GameScript acts
+as that company and does all the work. It is important that the seat AI never
+plays: any decision it made would be a second agent on the same company, and the
+benchmark would be measuring the pair.
+
+The harness starts it with `start_ai OpenTTD-Bench-Seat`, then **verifies over
+`rcon companies` that a company appeared and retries if not** — the console write
+races the server's startup and is sometimes dropped silently.
+
+## Two more traps that cost real time
+
+**Script names cannot contain spaces.** OpenTTD's ini reader truncates a
+`[game_scripts]` key at the first space, so a script named `OpenTTD-Bench Bridge`
+is looked up as `OpenTTD-Bench`, not found, and *removed from the list* — with the
+only clue being a debug line. Both shipped scripts use single-token names.
+
+**Road and rail construction need a selected type.** `GSRoad.BuildRoad` and every
+station, depot and track call fail with a bare `ERR_PRECONDITION_FAILED` until
+something calls `GSRoad.SetCurrentRoadType` / `GSRail.SetCurrentRailType`. The
+error says nothing about the cause. The bridge selects the first available type of
+each before executing any batch.
 
 ## Why a GameScript, not an AI
 
@@ -120,12 +165,14 @@ python -m benchmark run --environment openttd \
   --scenario startup_classic --seed 0 --turns 5
 ```
 
-## What is needed to promote this out of preview
+## What is left
 
-1. Complete `main.nut`'s state extraction: catchment, waiting cargo, station
-   ratings, per-vehicle orders and cargo, engine availability, terrain.
-2. Implement the remaining 13 actions in `ExecuteBatch`.
-3. Map OpenTTD's cargo and vehicle type ids onto the benchmark's vocabulary.
-4. Savegame-based checkpointing, with an explicit statement that resume is only
-   valid within one binary.
-5. An end-to-end test asserting the bridge round-trips a build and a purchase.
+1. Savegame-based checkpointing, with an explicit statement that resume is only
+   valid within one binary and one platform.
+2. Station catchment areas: the bridge reports waiting cargo and per-cargo ratings,
+   but not which industries and towns each station covers, so an agent must infer
+   coverage from distance.
+3. A way to run faster than real time. Without it this environment is for
+   verification, not for measurement.
+4. Wiring `recent_events` to real game events (industry closures, breakdowns);
+   today the list is empty rather than wrong, but it is empty.
