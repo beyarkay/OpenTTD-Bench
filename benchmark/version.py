@@ -15,7 +15,12 @@ BENCHMARK_VERSION = "0.1.0"
 
 #: Version of the agent-facing wire protocol: the observation schema and the
 #: action schema. Bump on any additive or breaking change to either.
-PROTOCOL_VERSION = "1"
+#:
+#: 2 -- terrain gained a BLOCKED class. Before this an occupied tile was reported
+#:      as ROUGH, which reads as buildable, so recorded episodes from version 1
+#:      contain routes planned through towns and are not comparable with later
+#:      ones.
+PROTOCOL_VERSION = "2"
 
 #: Version of the prompt template family used by default.
 DEFAULT_PROMPT_VERSION = "v1"

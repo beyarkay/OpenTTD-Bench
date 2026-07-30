@@ -317,12 +317,23 @@ function OpenTTDBenchBridge::BuildTerrain(y0, rows) {
 }
 
 function OpenTTDBenchBridge::TerrainCode(tile) {
-    /* One character per tile, matching the reference simulator's vocabulary so the
-     * same prompt text describes both environments. */
+    /* One character per tile. Buildability is checked *before* landform, and gets
+     * its own code, because those are the two facts an agent needs and conflating
+     * them is what made the map unusable.
+     *
+     * This used to report an unbuildable tile as "R" for ROUGH -- and only when it
+     * was also flat, so a house on a slope read as plain "H". An agent planning a
+     * route saw ordinary land where a town, a forest or its own road actually was,
+     * and its BuildRoad failed with ERR_AREA_NOT_CLEAR. Measured over three
+     * episodes, 45 of 73 road builds failed that way, no route was ever completed
+     * and no episode earned a penny.
+     *
+     * Landform below water and blocked is ordered most-restrictive first: a steep
+     * slope needs terraforming, any slope raises cost, flat is free. */
     if (GSTile.IsWaterTile(tile)) return "W";
+    if (!GSTile.IsBuildable(tile)) return "X";
     if (GSTile.IsSteepSlope(GSTile.GetSlope(tile))) return "M";
     if (GSTile.GetSlope(tile) != GSTile.SLOPE_FLAT) return "H";
-    if (!GSTile.IsBuildable(tile)) return "R";
     return "F";
 }
 

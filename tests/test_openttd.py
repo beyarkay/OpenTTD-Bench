@@ -86,6 +86,19 @@ class TestVocabulary:
 
         assert set(TERRAIN_CODE_TO_NAME.values()) == set(TERRAIN_CLASSES)
 
+    def test_an_occupied_tile_has_its_own_class(self):
+        """Folding "occupied" into ROUGH told agents a town was buildable land.
+
+        Measured over three episodes before this existed: 45 of 73 road builds
+        failed with ERR_AREA_NOT_CLEAR, no route was completed, and no episode
+        earned anything."""
+        assert TERRAIN_CODE_TO_NAME["X"] == "BLOCKED"
+
+    def test_there_is_no_rough_class(self):
+        """ROUGH was only ever the name for "not buildable". Once that became
+        BLOCKED nothing could produce it -- zero tiles on a real 64x64 map."""
+        assert "ROUGH" not in TERRAIN_CODE_TO_NAME.values()
+
 
 class TestConfiguration:
     def test_the_bridge_claims_every_action(self):
@@ -169,6 +182,14 @@ class TestGameScriptSource:
         return (
             REPO / "benchmark" / "openttd" / "game" / "openttd_bench" / "main.nut"
         ).read_text(encoding="utf-8")
+
+    def test_buildability_is_checked_before_landform(self):
+        """A house on a slope must read BLOCKED, not HILLY. Checking the slope
+        first is how an occupied tile came back looking buildable."""
+        source = self.source
+        buildable = source.index("IsBuildable")
+        slope = source.index("IsSteepSlope", source.index("function OpenTTDBenchBridge::TerrainCode"))
+        assert buildable < slope, "landform is decided before buildability"
 
     def test_every_action_is_handled(self):
         source = self.source

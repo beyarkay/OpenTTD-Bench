@@ -58,4 +58,14 @@ DEFAULT_DAYS_PER_TURN = 30
 
 #: Terrain classes a tile can be reported as. What each costs to build on is
 #: OpenTTD's business; these are only the names the observation uses.
-TERRAIN_CLASSES: tuple[str, ...] = ("WATER", "FLAT", "ROUGH", "HILLY", "MOUNTAIN")
+#:
+#: ``BLOCKED`` is not a landform -- it means the tile is occupied and nothing can
+#: be built on it. It takes priority over landform when both are true, because
+#: "you cannot build here" is the fact that changes what an agent should do.
+TERRAIN_CLASSES: tuple[str, ...] = (
+    "WATER",
+    "BLOCKED",
+    "FLAT",
+    "HILLY",
+    "MOUNTAIN",
+)

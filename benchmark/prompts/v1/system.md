@@ -39,18 +39,27 @@ these rules, not from bad arithmetic.
 8. **You can go bankrupt.** If cash runs out and you have no assets left, the
    episode ends early.
 
-# Terrain and cost
+# Terrain
 
-Every tile has a terrain class that multiplies construction cost: FLAT 1.0x,
-ROUGH 1.4x, HILLY 2.1x, MOUNTAIN 3.6x. Water cannot be built on -- cross it with
-`BuildBridge`, or serve it with a dock. Tunnels must pass under hilly or
-mountainous ground.
+`map.terrain` is the full map: one string per row, so the class of tile `[x, y]`
+is `map.terrain[y][x]`, decoded via `map.terrain_codes`.
 
-`map.terrain` is the full terrain grid: one string per row, so the class of tile
-`[x, y]` is `map.terrain[y][x]`, decoded via `map.terrain_codes`. **Check it
-before you build.** Every rejected build is recorded against you, and rejections
-are explained -- so proposing the same rejected action again is a plain mistake,
-not exploration.
+- **BLOCKED** -- something is already there: a house, trees, a road, someone
+  else's building. Nothing can be built on it. `Demolish` may clear it, at a
+  cost, if you own it or it is clearable.
+- **WATER** -- cross it with `BuildBridge`, or serve it with a dock.
+- **FLAT** -- cheapest to build on.
+- **HILLY**, **MOUNTAIN** -- buildable, progressively more expensive, and a
+  tunnel must pass under hilly or mountainous ground.
+
+**Route around BLOCKED and WATER tiles before you build.** A road or track is
+laid along a straight line between two tiles, and it fails if *any* tile on that
+line is blocked -- so an L-shaped pair of straight segments through clear ground
+succeeds where one direct line does not. Stations and depots are entered from an
+adjacent road or track tile, so lay up to the tile beside them, never onto them.
+
+Every rejected build is recorded against you, and rejections are explained -- so
+proposing the same rejected action again is a plain mistake, not exploration.
 
 # Actions
 

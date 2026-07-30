@@ -45,11 +45,20 @@ MODE_TO_VEHICLE_KIND: dict[str, str] = {
     "AIR": "AIRCRAFT",
 }
 
-#: The bridge's one-character terrain codes, matching the reference simulator's.
+#: The bridge's one-character terrain codes.
+#:
+#: ``BLOCKED`` is the load-bearing one and is checked before landform: it means
+#: something is already on the tile -- a house, a tree, a road, another company's
+#: work -- so nothing can be built there until it is cleared. It used to be folded
+#: into ``ROUGH``, which reads as "buildable, just pricier", and agents planned
+#: routes straight through towns.
+#: There is no ROUGH. It existed only as the old name for "not buildable", so
+#: once that became BLOCKED nothing could ever produce it -- measured on a real
+#: 64x64 map, zero tiles. OpenTTD grades land by slope, not by roughness.
 TERRAIN_CODE_TO_NAME: dict[str, str] = {
     "W": "WATER",
+    "X": "BLOCKED",
     "F": "FLAT",
-    "R": "ROUGH",
     "H": "HILLY",
     "M": "MOUNTAIN",
 }

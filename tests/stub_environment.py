@@ -18,6 +18,7 @@ from pathlib import Path
 from typing import Any
 
 from benchmark.env import ActionOutcome, TurnReport
+from benchmark.version import PROTOCOL_VERSION
 
 WIDTH = HEIGHT = 16
 
@@ -75,7 +76,7 @@ class StubEnvironment:
 
     def observe(self) -> dict[str, Any]:
         return {
-            "protocol_version": "1",
+            "protocol_version": PROTOCOL_VERSION,
             "turn": self._turn,
             "turns_remaining": max(0, self._total_turns - self._turn),
             "date": f"1950-{min(12, self._turn + 1):02d}-01",
@@ -125,7 +126,7 @@ class StubEnvironment:
         pass
 
     def version_info(self) -> dict[str, str]:
-        return {"environment": self.name, "protocol_version": "1"}
+        return {"environment": self.name, "protocol_version": PROTOCOL_VERSION}
 
     @property
     def turn_index(self) -> int:
