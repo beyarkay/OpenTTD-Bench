@@ -124,7 +124,9 @@ ACTIONS: dict[str, ActionSpec] = {
             "BuildRail",
             "infrastructure",
             "Lay rail track along the straight line between two tiles. Both tiles "
-            "must share a row, a column or a 45-degree diagonal.",
+            "must share a row, a column or a 45-degree diagonal, and both endpoints "
+            "must be clear land -- a station or depot is entered from the track tile "
+            "beside it, so lay track up to its neighbour rather than onto it.",
             {
                 "from": TILE_SCHEMA,
                 "to": TILE_SCHEMA,
@@ -139,7 +141,10 @@ ACTIONS: dict[str, ActionSpec] = {
         _spec(
             "BuildRoad",
             "infrastructure",
-            "Lay road along the straight line between two tiles.",
+            "Lay road along the straight line between two tiles. The two tiles must "
+            "share an x or a y: diagonals are refused. Both endpoints must be clear "
+            "land -- a station or depot is entered from the road tile beside it, so "
+            "lay road up to its neighbour rather than onto it.",
             {"from": TILE_SCHEMA, "to": TILE_SCHEMA},
             ("from", "to"),
         ),

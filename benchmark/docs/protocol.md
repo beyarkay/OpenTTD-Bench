@@ -174,8 +174,8 @@ Required fields are shown in bold. Every action is an exact JSON object; unknown
 
 | Action | Fields | Mutating | Description |
 |---|---|---|---|
-| `BuildRail` | `direction`, **`from`**, **`to`** | yes | Lay rail track along the straight line between two tiles. Both tiles must share a row, a column or a 45-degree diagonal. |
-| `BuildRoad` | **`from`**, **`to`** | yes | Lay road along the straight line between two tiles. |
+| `BuildRail` | `direction`, **`from`**, **`to`** | yes | Lay rail track along the straight line between two tiles. Both tiles must share a row, a column or a 45-degree diagonal, and both endpoints must be clear land -- a station or depot is entered from the track tile beside it, so lay track up to its neighbour rather than onto it. |
+| `BuildRoad` | **`from`**, **`to`** | yes | Lay road along the straight line between two tiles. The two tiles must share an x or a y: diagonals are refused. Both endpoints must be clear land -- a station or depot is entered from the road tile beside it, so lay road up to its neighbour rather than onto it. |
 | `BuildStation` | **`kind`**, `length`, `name`, `platforms`, **`tile`** | yes | Build a station. Its catchment area collects cargo from nearby towns and industries. |
 | `BuildDepot` | **`kind`**, **`tile`** | yes | Build a depot, where vehicles of the matching mode are bought and serviced. |
 | `BuildBridge` | **`from`**, **`mode`**, **`to`** | yes | Bridge the gap between two tiles, crossing water or lower ground. |
