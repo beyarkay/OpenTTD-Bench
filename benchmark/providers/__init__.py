@@ -39,6 +39,7 @@ _FACTORIES["anthropic"] = _load("anthropic", "AnthropicProvider")
 _FACTORIES["openai"] = _load("openai", "OpenAIProvider")
 _FACTORIES["openrouter"] = _load("openrouter", "OpenRouterProvider")
 _FACTORIES["local"] = _load("local", "LocalProvider")
+_FACTORIES["codex"] = _load("codex", "CodexProvider")
 _FACTORIES["mock"] = _load("scripted", "MockProvider")
 _FACTORIES["heuristic"] = _load("scripted", "HeuristicProvider")
 

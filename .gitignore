@@ -10,6 +10,12 @@ site/
 # The OpenTTD binary and graphics set, fetched by scripts/fetch_openttd.sh.
 .cache/
 
+# Credentials. Keys come from the environment; nothing here should ever be a
+# publishable artefact.
+.env
+.env.*
+!.env.example
+
 # Python
 __pycache__/
 *.py[cod]
@@ -29,3 +35,4 @@ htmlcov/
 .idea/
 .vscode/
 *.swp
+.env
