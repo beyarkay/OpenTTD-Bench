@@ -9,8 +9,7 @@ live in `benchmark/version.py` and are embedded in every run's `manifest.json`.
 | `PROTOCOL_VERSION` | The observation schema or the action schema changes, additively or otherwise. |
 | `DEFAULT_PROMPT_VERSION` | The default prompt template family changes. Old families stay in the tree. |
 | `COMPOSITE_SCORE_VERSION` | Any composite weight, anchor or transform changes. |
-| `SIM_VERSION` | Any simulation rule changes. This invalidates recorded episodes. |
-| `OPENTTD_PINNED_VERSION` | The pinned OpenTTD release changes. |
+| `OPENTTD_PINNED_VERSION` | The pinned OpenTTD release changes. This invalidates comparisons: OpenTTD's economy, map generator and pathfinder are all free to change between releases. |
 | Scenario `version` | A scenario's parameters or goal change. Per-scenario, so one scenario's change does not invalidate the others. |
 
 Two digests are computed rather than declared, because they must reflect the actual
@@ -27,9 +26,13 @@ configuration rather than someone's memory of it:
 ## Compatibility rules
 
 **Results are comparable** only within the same `BENCHMARK_VERSION`,
-`PROTOCOL_VERSION`, `SIM_VERSION` (for `sim` runs) and `CompositeScore` version. The
+`PROTOCOL_VERSION`, `OPENTTD_PINNED_VERSION` and `CompositeScore` version. The
 dashboard detects and warns about mixed versions rather than silently ranking across
 them.
+
+The OpenTTD version is not a formality. A point release that retunes cargo payment
+or town growth moves every score in the same direction, which looks exactly like a
+model improving. Pinning it and refusing to rank across it is the only defence.
 
 **A run directory holds one version.** The run id embeds the config digest, so a
 different configuration lands elsewhere. The remaining case — the same configuration

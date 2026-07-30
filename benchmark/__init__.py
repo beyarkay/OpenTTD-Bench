@@ -1,9 +1,9 @@
-"""OpenTTD-Bench: a deterministic, provider-independent long-horizon LLM benchmark.
+"""OpenTTD-Bench: a provider-independent long-horizon LLM benchmark on real OpenTTD.
 
 The public surface is deliberately small. Everything else is reachable through the
 subpackages, which are organised by responsibility:
 
-* :mod:`benchmark.env` -- environment adapters (the reference simulator, OpenTTD)
+* :mod:`benchmark.env` -- the OpenTTD adapter, and the action and observation vocabulary
 * :mod:`benchmark.providers` -- model adapters behind one interface
 * :mod:`benchmark.prompts` -- versioned prompt templates
 * :mod:`benchmark.benchmark_runner` -- configuration, the episode loop, validation

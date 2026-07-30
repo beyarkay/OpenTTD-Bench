@@ -70,15 +70,20 @@ would share maps and correlate their results.
   "family": "startup",
   "goal": "What the agent is told to achieve.",
   "description": "What this scenario is testing, and why.",
-  "environment": "sim",
   "seeds": [0, 1, 2, 3, 4],
-  "params": { "turns": 48, "starting_cash": 100000, "industry_count": 20 }
+  "params": { "turns": 48, "map_width": 64, "map_height": 64, "town_count": 12 }
 }
 ```
 
-`params` keys are documented in [simulator.md](simulator.md). Unknown keys are
-ignored, so a scenario states only what it cares about.
+Which `params` keys OpenTTD's generator honours, which it honours only
+approximately, and which it ignores outright is measured and tabulated in
+[openttd-setup.md](openttd-setup.md). A key OpenTTD cannot act on is **recorded in
+the manifest as unhonoured** rather than silently dropped — so a scenario that asks
+for something it will not get says so, instead of appearing to have run a world it
+did not.
 
-Cost note: the full suite is 22 scenarios x 5 seeds x 48 turns ≈ 5,280 model calls.
+Cost note: the full suite is 22 scenarios x 5 seeds x 48 turns ≈ 5,280 model calls,
+and OpenTTD runs in real time at about a minute per turn — so the full suite is
+days of wall clock, most of it waiting for the game rather than the model.
 `configs/smoke.json` and `--turns` / `--seed` / `--scenario` exist for cheaper runs
-during development; use the full suite for published results.
+during development.

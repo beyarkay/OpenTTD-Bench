@@ -28,7 +28,8 @@ Priority order, re-evaluated every turn:
 Route value is scored as `production_rate × distance ** 0.75`, which is the shape of
 revenue when a route is production-limited (most are): payment per unit rises with
 haul length while the volume available is fixed by the industry, so the longer haul
-wins. It reads the terrain grid, so it does not propose builds on water.
+wins. It reads the terrain grid, so it does not propose builds on water, and the
+object lists, so it does not propose builds on top of an industry.
 
 ## Deliberate limitations
 
@@ -41,23 +42,30 @@ It is a floor, not a strong opponent:
 
 ## Measured behaviour
 
-On `startup_classic`, 48 turns, five seeds (`SIM_VERSION` 1.0.0):
+**Not yet measured against real OpenTTD.** The numbers previously published here
+(composite ≈ 0.41 over five seeds, route validity 1.0) were measured against the
+reference simulator, which has been deleted. They are not reproducible and have
+been removed rather than carried forward: a floor measured in a different economy
+is not a floor.
 
-- Composite ≈ 0.41, CV ≈ 0.35 across seeds
-- Invalid action rate ≈ 0.02–0.08, **repeated-rejection rate 0.00** — it does not
-  re-propose a rejected action
-- Route validity 1.0 — every vehicle it buys has a traversable route
-- Final company value ranges from about −£127k to +£23k depending on the map
+What is known about it against OpenTTD 14.1, from short runs during the migration:
 
-That spread is the useful part: it is profitable on favourable maps and loss-making
-on unfavourable ones, which means the scenario set discriminates and leaves clear
-headroom above the floor. One seed produces no route at all, because its narrow
-filter (trucks only, straight-segment land paths, 6–34 tile hauls) finds no candidate
-— an agent with the full action set has options the baseline does not.
+- It reads the OpenTTD observation and proposes real routes. Two simulator-era
+  assumptions had to be fixed first — it filtered industries on an `open` flag
+  OpenTTD does not send, so it saw no candidates at all and skipped every turn,
+  and it read production as a bare number where OpenTTD sends a block.
+- OpenTTD rejects some of its builds with `ERR_AREA_NOT_CLEAR`, which is the game
+  telling it that a chosen tile has something on it. Avoiding industry and town
+  tiles fixed the common case; whether its L-shaped roads survive real terrain
+  over a full episode has not been established.
 
-Reproduce with:
+Until it has played complete episodes over several seeds against OpenTTD, treat it
+as a harness test rather than as a published floor. Reproduce with:
 
 ```bash
 python -m benchmark run --provider heuristic --model heuristic-v1 \
   --thinking none --scenario startup_classic --seed 0 --seed 1 --seed 2
 ```
+
+Budget about a minute of wall time per turn: OpenTTD runs in real time, and a turn
+is thirty in-game days.

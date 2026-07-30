@@ -1,21 +1,32 @@
 # OpenTTD-Bench
 
-A deterministic, provider-independent benchmark for **long-horizon strategic
-planning**. An agent runs a transport company across years of simulated time, where
-each decision constrains the next, and is measured on sustained competence rather
-than on solving isolated puzzles. A full suite is 22 scenarios × 5 seeds × up to 96
-turns, so a model's score rests on thousands of consequential decisions rather than
-on a handful of lucky ones.
+A provider-independent benchmark for **long-horizon strategic planning**, played
+against **real OpenTTD 14.1**. An agent runs a transport company across years of
+simulated time, where each decision constrains the next, and is measured on
+sustained competence rather than on solving isolated puzzles.
 
 The agent sees structured JSON and issues named actions. No pixels, no OCR, no
 screen scraping, no free-form text interpreted by heuristics.
 
+There is no reference simulator and no environment abstraction. The benchmark
+drives an unmodified, headless OpenTTD through its admin port via a GameScript
+bridge, and OpenTTD decides what is legal — a rejected action comes back in the
+game's own words, not a harness pre-check's. A second implementation of a
+transport game would be a second set of rules that can disagree with the one that
+actually decides, which is a bug factory in a thing nobody wants to measure.
+
 ```bash
 # No dependencies to install: the benchmark is standard library only.
+scripts/fetch_openttd.sh                                 # the pinned game + graphics
 python -m benchmark run --config configs/smoke.json      # a short run
-python -m benchmark verify results/<run-id>              # prove it reproduces
 python -m benchmark dashboard results --output-dir site  # build the leaderboard
 ```
+
+**Status: preview.** The loop is closed and verified — real models play full
+episodes, actions reach the game, turns advance. What is not done is calibrating
+the scenario set against OpenTTD's economy, so composite scores are not yet a
+cross-model ranking, and `allow_preview` must be set to run at all. See
+[openttd-setup.md](benchmark/docs/openttd-setup.md).
 
 ## What it measures
 
@@ -24,38 +35,37 @@ python -m benchmark dashboard results --output-dir site  # build the leaderboard
 | Actions | 20 explicit verbs across infrastructure, fleet, finance and admin |
 | Scenarios | 22, spanning startup, recovery, expansion, competition, adverse events, terrain and network stress |
 | Metrics | 143 across twelve categories; the 8 subjective ones are quarantined and reported separately |
-| Providers | Anthropic, OpenAI, OpenRouter, any OpenAI-compatible local server, plus scripted mock and heuristic baselines |
+| Providers | Anthropic, OpenAI, OpenRouter, Codex CLI, any OpenAI-compatible local server, plus scripted mock and heuristic baselines |
 | Horizon | 48-96 turns per episode; a turn is one simulated month, so four to eight years of consequences |
+
+OpenTTD runs in real time — about **2.0 seconds per simulated day**, so roughly a
+minute per turn — and no way around that survived testing (`-v null:ticks=N` runs
+uncapped but never opens the admin port). Budget accordingly: an episode is
+comparable to the wall time of a long build.
 
 The full metric catalogue, action reference and scenario list are generated from the
 code into [`benchmark/docs/`](benchmark/docs/) — see [metrics.md](benchmark/docs/metrics.md),
 [protocol.md](benchmark/docs/protocol.md) and [scenarios.md](benchmark/docs/scenarios.md).
 
-## The claim, and how to check it
+## What is claimed, and what is not
 
-A run reproduces **bit-for-bit** given the benchmark version, protocol version,
-environment version, scenario id and version, seed, model version, inference
-parameters, agent-configuration digest and prompt version. All of it is recorded in
-`manifest.json`.
+**Not claimed: bit-for-bit reproducible episodes.** OpenTTD is deterministic for a
+given binary but not across builds or platforms, its savegames are not portable, so
+a recorded episode cannot be re-executed and checked. `state_digest` is recorded as
+an empty string rather than as a hash of something nobody can verify.
 
-You do not have to take that on trust:
+**Claimed: everything on the harness side is fixed and recorded**, so when two runs
+differ the difference is attributable to the model or to OpenTTD, not to the
+harness having quietly moved. Every run records the benchmark version, protocol
+version, pinned OpenTTD version, scenario id + version + digest, seed, model
+version, inference parameters, agent-configuration digest and prompt version in
+`manifest.json`. Model sampling is not under the benchmark's control either, which
+is why multi-seed aggregation is mandatory rather than optional.
 
-```bash
-python -m benchmark verify results/<run-id>
-# startup_classic seed 0: 48 turns, 66 actions, all state digests match
-# 5/5 episodes reproduced exactly
-```
-
-`verify` re-executes every recorded action against a fresh environment at the same
-seed and compares the state digest after **every turn** against the digest recorded
-at the time. No model is involved, so a mismatch can only mean the environment is
-non-deterministic, the recording is incomplete, or a version moved underneath it.
-
-Two qualifications are stated plainly rather than buried: the claim is made about
-the shipped reference simulator (real OpenTTD is deterministic per binary but not
-across builds — see [openttd-setup.md](benchmark/docs/openttd-setup.md)), and model
-sampling is not under the benchmark's control, which is why multi-seed aggregation
-is mandatory rather than optional. Details in
+A run also records **what the scenario asked for and did not get**. OpenTTD's map
+generator does not honour every parameter a scenario can express — it has no way to
+seed a prebuilt network, for instance — and those parameters land in the manifest
+as `unhonoured_scenario_params` instead of being silently dropped. Details in
 [reproducibility.md](benchmark/docs/reproducibility.md).
 
 ## Running against a real model
@@ -132,23 +142,21 @@ strengths and weaknesses are documented candidly in
 | A provider | One file in `benchmark/providers/`, one line in `_FACTORIES` |
 | A scenario | One directory with `scenario.json` — no code change |
 | A metric | One `@metric`-decorated function |
-| An environment | One `Environment` subclass, one registry line |
+| An action | One entry in the action registry, one case in the GameScript bridge |
 | A prompt version | One directory in `benchmark/prompts/` |
 
-The `Environment` interface is the seam that makes the architecture portable: the
-runner, providers, prompts, validation, logging, metrics, replay and reporting depend
-on nothing else, so targeting OpenRCT2, Simutrans or Freeciv means writing one
-subclass. See [architecture.md](benchmark/docs/architecture.md).
+The `Provider` interface is the one abstraction that earns its place: comparing
+models is the point, so swapping the model has to be free. There is deliberately
+no environment interface. See [architecture.md](benchmark/docs/architecture.md).
 
 ## Layout
 
 ```
 benchmark/
   core/              canonical JSON, deterministic RNG, schema validator
-  env/               Environment ABC, action registry, observation vocabulary
-    sim/             the reference simulator (world, economy, dynamics, engines)
-    openttd/         admin-port codec, process supervision, adapter (preview)
-  providers/         Provider ABC, HTTP transport, pricing, five adapters
+  env/               action registry, observation vocabulary, outcome types
+    openttd/         admin-port codec, process supervision, adapter, worldgen
+  providers/         Provider ABC, HTTP transport, pricing, six adapters
   prompts/v1/        versioned prompt templates
   benchmark_runner/  config, memory, parsing, validation, artefacts, runner, CLI
   metrics/           registry, twelve category modules, composite, aggregation
@@ -208,28 +216,31 @@ with nothing installed.
 
 ## Status
 
-The reference simulator (`sim`) is complete and is what the reproducibility claims
-are made about.
-
-The real-OpenTTD adapter now **closes the loop against a live 14.1 build**: the
+**The loop is closed and verified against a live OpenTTD 14.1 build.** The
 GameScript bridge loads, all ten state sections extract cleanly, terrain pages and
-caches, and all 20 actions reach the game — a verified run builds two truck
-stations and a depot, lays road, buys a truck with orders, renames, terraforms,
-demolishes, and advances a month with the vehicle moving. `tests/test_openttd.py`
-runs that episode against a real server (`OPENTTD_BENCH_LIVE=1`).
+caches, and all 20 actions reach the game. A verified run builds two truck stations
+and a depot, lays road, buys a truck with orders, renames, terraforms, demolishes,
+and advances a month with the vehicle moving. Real models play full episodes
+through it: parseable replies, accepted actions, plans held across turns.
+`tests/test_openttd.py` runs that episode against a real server
+(`OPENTTD_BENCH_LIVE=1`).
 
-It is still marked **preview** and still refuses to run without `allow_preview`,
-for two reasons that are not bugs:
+It is marked **preview** and refuses to run without `allow_preview`. Three honest
+reasons, in the order they matter:
 
-- **Speed.** OpenTTD runs in real time — measured at 2.00 seconds per simulated
-  day, which is the game's designed rate (74 ticks/day), not a slow machine. A
-  96-turn episode therefore takes over an hour before any model latency. The
-  simulator runs the same episode in under a second. See
-  [openttd-setup.md](benchmark/docs/openttd-setup.md) for a measured lead on
-  running it uncapped.
-- **Determinism.** Reproducibility there is only ever "same binary, same platform",
-  and savegames are not portable, so resume cannot work.
+- **The scenario set is not calibrated against OpenTTD's economy.** It was designed
+  against a different one. Until that is fixed, composite scores are not a
+  cross-model ranking. This is the blocker.
+- **Five scenarios do not yet test what they claim.** `bankruptcy_recovery`,
+  `expansion_profitable` and three others describe a company that already has a
+  network; OpenTTD has no way to seed one, so they currently start from an empty
+  map like everything else. Recorded in the manifest rather than hidden.
+- **Speed.** OpenTTD runs in real time at 2.00 seconds per simulated day — the
+  game's designed rate (74 ticks/day), not a slow machine — so a 48-turn episode
+  takes about fifty minutes before model latency. `-v null:ticks=N` runs uncapped
+  but never opens the admin port, so it cannot be used; running seeds in parallel
+  is the lever that remains.
 
-Those are exactly why the reference simulator exists. Full verification table and
-the four traps that cost the most time are in
+Full verification table, the measured behaviour of every map-generation setting,
+and the four traps that cost the most time are in
 [openttd-setup.md](benchmark/docs/openttd-setup.md).

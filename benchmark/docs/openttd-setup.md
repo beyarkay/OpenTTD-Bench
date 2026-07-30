@@ -1,19 +1,8 @@
 # Running against real OpenTTD
 
-**Status: preview.** Read the verification table before drawing conclusions from
-this environment.
-
-## Why the benchmark ships its own environment too
-
-Real OpenTTD is deterministic for a given binary, but not across builds, platforms
-or point releases, and its savegames are not portable. A benchmark whose headline
-claim is bit-for-bit reproducibility needs at least one environment whose results
-reproduce from source on any machine — hence the reference simulator (`sim`), which
-is what the reproducibility claims are made about.
-
-The real adapter exists so those claims can be checked against the actual game, and
-so the architecture's central promise is demonstrated rather than asserted: swapping
-the environment changes nothing above `benchmark.env.base.Environment`.
+**Status: preview.** Real OpenTTD is the only environment the benchmark has. Read
+the verification table and the two limits below before drawing conclusions from a
+run.
 
 ## Verification status
 
@@ -32,35 +21,64 @@ the environment changes nothing above `benchmark.env.base.Environment`.
 | Terrain paging | **Verified** — 64 rows of a 64×64 map fetched and cached in 0.4s |
 | Action execution | **Verified** — all 20 verbs reach the game; stations, depot, road, loan, rename, terraform, demolish and a vehicle purchase with orders all succeeded |
 | Turn advance | **Verified** — 30 in-game days per turn, state re-read afterwards |
-| Checkpoint / resume | **Not implemented** — savegames are not portable |
-| Determinism across builds | **Not claimed** — see below |
+| Map generation from scenario parameters | **Partly** — see the table below |
+| A real model playing a full episode | **Verified** — parseable replies, accepted actions, plans held across turns |
+| Prebuilt starting networks | **Not implemented** — five scenarios ask for one and get an empty map |
+| Episode replay / resume | **Not possible** — savegames are not portable |
+| Determinism across builds | **Not claimed** |
 
-`OpenTTDEnvironment.reset` still **refuses to run** unless `allow_preview` is set,
-and that is now a statement about *comparability* rather than about whether the
-loop works. Two things keep this environment out of published results:
+`OpenTTDEnvironment.reset` **refuses to run** unless `allow_preview` is set. That
+is a statement about *comparability*, not about whether the loop works: the loop
+works. Two things keep results out of a leaderboard.
 
-1. **Speed.** OpenTTD runs in real time. Measured on a dedicated server: **2.00
-   seconds per simulated day** (5 days in 10.0s), which is the game's designed
-   rate — 74 ticks per day at ~33 ms per tick — not a slow machine. So a 30-day
-   turn takes about a minute and a 96-turn episode over an hour, before any model
-   latency; a 22-scenario, 5-seed suite is days of wall time. The reference
-   simulator runs the same episode in under a second.
+**1. Speed.** OpenTTD runs in real time. Measured on a dedicated server: **2.00
+seconds per simulated day**, which is the game's designed rate — 74 ticks per day
+at ~33 ms per tick — not a slow machine. A 30-day turn takes about a minute and a
+48-turn episode about fifty minutes, before any model latency; a 22-scenario,
+5-seed suite is days of wall time.
 
-   The `null` video driver alone does **not** help: measured at the same 2.00
-   s/day. There is one promising lead, not yet usable: `-v null:ticks=N` runs the
-   game loop uncapped and then exits, and a 200,000-tick run simulated roughly
-   2,700 days in about 20 seconds of wall time — some two orders of magnitude
-   faster. It is not adopted here because the admin connection did not survive
-   against that server in testing, and because an uncapped loop would keep
-   simulating while the model thinks, destroying turn boundaries. Making it work
-   would mean pausing between turns (`rcon pause` does hold the date) and
-   budgeting ticks for the whole episode up front. That is the shape of a real
-   fix, and it is unfinished.
-2. **Determinism.** Reproducibility here is only ever "same binary, same platform",
-   which is weaker than what the benchmark claims elsewhere, and savegames are not
-   portable so resume cannot work.
+Two levers were tested and neither works:
 
-Neither is a bug to be fixed; they are why `sim` exists.
+- The `null` video driver alone paces identically, at 2.00 s/day.
+- `-v null:ticks=N` genuinely does run the loop uncapped — but **the admin port
+  never opens in that mode**, measured as `ECONNREFUSED` on both Linux and macOS.
+  Since the benchmark drives the game entirely through that port, the speedup and
+  the reachability are mutually exclusive. It is a benchmarking mode that skips
+  the network loop, not a fast-forward.
+
+What remains available: running episodes for different seeds in parallel on
+separate ports and working directories, which does nothing for a single episode
+but is most of the win for a multi-seed run.
+
+**2. Scenario calibration.** The scenario set was designed against a different
+economy and has not been recalibrated against OpenTTD's, so composite scores are
+not yet meaningful as a cross-model ranking.
+
+## What a scenario can actually ask the generator for
+
+Measured against 14.1 rather than read off the setting names, because two of them
+do not do what their names suggest. See `benchmark.env.openttd.worldgen`.
+
+| Scenario parameter | OpenTTD setting | Behaviour |
+|---|---|---|
+| `map_width` / `map_height` | `game_creation.map_x` / `map_y` | **Exact**, snapped to the nearest power of two in 64…4096 |
+| `town_count` | `custom_town_number` | **Honoured up to what the map holds** — 4 on 64×64 gives 4; 12 and 40 both give 6 |
+| `water_fraction` | `custom_sea_level` | **Monotonic, not literal** — 6/14/44 gave 36%/42%/67% coverage. It is a sea *level*, not a coverage fraction |
+| `terrain_roughness` | `difficulty.terrain_type` | **Band** — five steps, very flat to alpinist |
+| `industry_count` | `difficulty.industry_density` | **Only none vs some.** `custom_industry_number` does nothing at any value, and densities 1–5 all built the same map (~10 industries on 64×64, roughly one per type) |
+| `max_loan` | `difficulty.max_loan` | **Exact**, in pounds |
+| `competitors` | `difficulty.max_no_competitors` | **Exact** |
+| `competitor_skill` | `difficulty.competitor_speed` | **Band** — five steps |
+| `breakdown_multiplier` | `difficulty.vehicle_breakdowns` | **Band** — none, reduced, normal |
+| `recessions` | `difficulty.economy` | **Boolean** — boom-and-bust on or off; downturns cannot be scheduled by year |
+| `starting_cash`, `starting_loan` | — | **Not honoured.** OpenTTD derives the opening balance from the loan |
+| `base_population` | — | **Not honoured.** Town sizes come from the generator |
+| `industry_closure_rate`, `industry_opening_rate`, `minimum_open_industries` | — | **Not honoured.** OpenTTD runs its own industry lifecycle |
+| `prebuilt`, `prebuild_routes`, `prebuild_orphan_stations` | — | **Not honoured.** No way to seed a network, and the adapter has no build-out phase |
+| `competitor_expansion_rate`, `competitor_start_value` | — | **Not honoured.** OpenTTD's AI has its own difficulty model |
+
+Everything in the "not honoured" rows is recorded in the manifest as
+`unhonoured_scenario_params`, so a run states what it asked for and did not get.
 
 ## The trap that costs an afternoon
 
@@ -171,21 +189,31 @@ back as failures rather than treated as successes.
 
 ```bash
 scripts/fetch_openttd.sh
+# Linux
 export OPENTTD_BINARY=.cache/openttd/openttd-14.1-linux-generic-amd64/openttd
+# macOS
+export OPENTTD_BINARY=.cache/openttd/openttd-14.1-macos-universal/OpenTTD.app/Contents/MacOS/openttd
 
-python -m benchmark run --environment openttd \
+python -m benchmark run \
   --provider heuristic --model heuristic-v1 --thinking none \
   --scenario startup_classic --seed 0 --turns 5
 ```
 
+The binary is found automatically under `.cache/openttd` on both platforms;
+`OPENTTD_BINARY` is only needed for a build kept elsewhere.
+
 ## What is left
 
-1. Savegame-based checkpointing, with an explicit statement that resume is only
-   valid within one binary and one platform.
-2. Station catchment areas: the bridge reports waiting cargo and per-cargo ratings,
-   but not which industries and towns each station covers, so an agent must infer
-   coverage from distance.
-3. A way to run faster than real time. Without it this environment is for
-   verification, not for measurement.
-4. Wiring `recent_events` to real game events (industry closures, breakdowns);
+1. **Recalibrating the scenario set against OpenTTD's economy.** Until this is
+   done, composite scores are not a ranking. This is the blocker for everything
+   else.
+2. **Prebuilt starting networks.** Five scenarios describe a company that already
+   has one, and none of them get it, so they currently test the same thing as
+   `startup_classic`. Building the network through ordinary actions at reset is
+   the obvious route.
+3. **Running seeds in parallel.** The only speed lever that survived testing.
+4. **Station catchment areas.** The bridge reports waiting cargo and per-cargo
+   ratings, but not which industries and towns each station covers, so an agent
+   must infer coverage from distance.
+5. **Wiring `recent_events` to real game events** (industry closures, breakdowns);
    today the list is empty rather than wrong, but it is empty.
