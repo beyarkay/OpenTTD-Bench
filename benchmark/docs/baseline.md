@@ -43,10 +43,9 @@ It is a floor, not a strong opponent:
 ## Measured behaviour
 
 **Not yet measured against real OpenTTD.** The numbers previously published here
-(composite ≈ 0.41 over five seeds, route validity 1.0) were measured against the
-reference simulator, which has been deleted. They are not reproducible and have
-been removed rather than carried forward: a floor measured in a different economy
-is not a floor.
+were measured against the reference simulator, which has been deleted. They are
+not reproducible and have been removed rather than carried forward: a floor
+measured in a different economy is not a floor.
 
 What is known about it against OpenTTD 14.1, from short runs during the migration:
 

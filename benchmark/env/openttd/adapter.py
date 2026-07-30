@@ -4,10 +4,9 @@
 handshake and codec, the GameScript bridge's state extraction, action execution
 and turn advance -- is exercised against a real OpenTTD 14.1 build, and models
 have played full episodes through it. What is not yet established is the scoring
-side: the scenario set has not been calibrated against real OpenTTD's economy, so
-composite scores from this adapter are not comparable across configurations and
-must not be published as leaderboard results. :meth:`reset` refuses to run
-without ``allow_preview``, so nobody produces such a number by accident.
+side: the scenario set has not been exercised enough against real OpenTTD for
+its numbers to be treated as a model ranking. :meth:`reset` refuses to run
+without ``allow_preview``, so nobody publishes one by accident.
 
 The design is worth recording because it is the part that is genuinely hard in
 vanilla OpenTTD. Only a **GameScript** can reach the admin port
@@ -99,9 +98,9 @@ class OpenTTDEnvironment:
     def reset(self, scenario: Any, seed: int) -> dict[str, Any]:
         if not self.allow_preview:
             raise EnvironmentError_(
-                "OpenTTD-Bench is a preview: the scenario set has not been calibrated "
-                "against OpenTTD's economy, so composite scores are not comparable "
-                "across configurations and must not be published as model scores.\n"
+                "OpenTTD-Bench is a preview: the scenario set has not been exercised "
+                "enough against OpenTTD for its numbers to be published as model "
+                "scores.\n"
                 "Pass allow_preview=true in environment_options to run it anyway.\n"
                 "See benchmark/docs/openttd-setup.md for what is and is not established."
             )

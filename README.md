@@ -23,9 +23,9 @@ python -m benchmark dashboard results --output-dir site  # build the leaderboard
 ```
 
 **Status: preview.** The loop is closed and verified — real models play full
-episodes, actions reach the game, turns advance. What is not done is calibrating
-the scenario set against OpenTTD's economy, so composite scores are not yet a
-cross-model ranking, and `allow_preview` must be set to run at all. See
+episodes, actions reach the game, turns advance. What is not done is running the
+scenario set at scale, so its numbers are not yet a cross-model ranking, and
+`allow_preview` must be set to run at all. See
 [openttd-setup.md](benchmark/docs/openttd-setup.md).
 
 ## What it measures
@@ -105,10 +105,11 @@ Three editorial rules are enforced by the tooling, not left to the reader:
 
 - **No single-seed score.** A one-seed figure is labelled as a sample of one map,
   with no variance estimate, and must not be quoted as a model score.
-- **No composite without its constituents.** `CompositeScore-v1` is a transparent
-  weighted sum of normalised metrics with fixed, documented anchors — not cohort
-  percentiles, so adding a model to the leaderboard never changes anyone else's
-  score. Its per-group breakdown travels with it everywhere it is published.
+- **No invented score.** The headline is `financial.company_value` — what OpenTTD
+  says the company is worth. There was a weighted composite over sixteen
+  normalised metrics; it was removed, because every weight and anchor in it was a
+  judgement this benchmark had no standing to make. The other 142 metrics are
+  published as description, not score.
 - **No subjective metric next to an objective one.** The eight heuristic
   "human-like" metrics are computed, published, and kept in their own section.
 
@@ -166,7 +167,7 @@ benchmark/
   providers/         Provider ABC, HTTP transport, pricing, six adapters
   prompts/v1/        versioned prompt templates
   benchmark_runner/  config, memory, parsing, validation, artefacts, runner, CLI
-  metrics/           registry, twelve category modules, composite, aggregation
+  metrics/           registry, twelve category modules, aggregation
   scenarios/<id>/    one directory per scenario
   replay/            reader, reconstruction/verification, static viewer
   dashboard/         per-run report, cross-run leaderboard, charts, CSS
@@ -235,9 +236,9 @@ through it: parseable replies, accepted actions, plans held across turns.
 It is marked **preview** and refuses to run without `allow_preview`. Three honest
 reasons, in the order they matter:
 
-- **The scenario set is not calibrated against OpenTTD's economy.** It was designed
-  against a different one. Until that is fixed, composite scores are not a
-  cross-model ranking. This is the blocker.
+- **The scenario set has not been run at scale against OpenTTD.** Until it has,
+  there is no evidence it discriminates between models rather than between maps.
+  This is the blocker.
 - **Five scenarios do not yet test what they claim.** `bankruptcy_recovery`,
   `expansion_profitable` and three others describe a company that already has a
   network; OpenTTD has no way to seed one, so they currently start from an empty

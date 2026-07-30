@@ -7,7 +7,7 @@ subpackages, which are organised by responsibility:
 * :mod:`benchmark.providers` -- model adapters behind one interface
 * :mod:`benchmark.prompts` -- versioned prompt templates
 * :mod:`benchmark.benchmark_runner` -- configuration, the episode loop, validation
-* :mod:`benchmark.metrics` -- the metric registry, composite score and aggregation
+* :mod:`benchmark.metrics` -- the metric registry and aggregation
 * :mod:`benchmark.scenarios` -- versioned scenario definitions
 * :mod:`benchmark.replay` -- replay reading, verification and the viewer
 * :mod:`benchmark.dashboard` -- static reports and the leaderboard
@@ -17,7 +17,6 @@ from __future__ import annotations
 
 from .version import (
     BENCHMARK_VERSION,
-    COMPOSITE_SCORE_VERSION,
     PROTOCOL_VERSION,
     version_manifest,
 )
@@ -29,7 +28,6 @@ __version__ = BENCHMARK_VERSION
 __all__ = [
     "BENCHMARK_VERSION",
     "__version__",
-    "COMPOSITE_SCORE_VERSION",
     "PROTOCOL_VERSION",
     "version_manifest",
 ]

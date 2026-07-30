@@ -128,25 +128,23 @@ def check(run_dir: Path, *, min_seeds: int, expect_rejections: bool) -> list[str
         )
 
     # Aggregation must describe a distribution, not a single sample presented as one.
-    composite = aggregate.get("overall_composite") or {}
-    if int(composite.get("n", 0)) < min_seeds:
+    headline = aggregate.get("overall_headline") or {}
+    if int(headline.get("n", 0)) < min_seeds:
         raise CheckFailed(
-            f"aggregate covers {composite.get('n')} episode(s), expected at least {min_seeds}"
+            f"aggregate covers {headline.get('n')} episode(s), expected at least {min_seeds}"
         )
-    if not 0.0 <= float(composite.get("mean", -1)) <= 1.0:
-        raise CheckFailed(f"composite mean {composite.get('mean')} is outside 0..1")
     # The warning has three states and all of them are meaningful: no variance
     # estimate at all (n=1), a very wide interval (n=2), and quiet (n>=3).
-    warning = composite.get("single_seed_warning") or ""
-    sample = int(composite.get("n", 0))
+    warning = headline.get("single_seed_warning") or ""
+    sample = int(headline.get("n", 0))
     if sample < 3 and not warning:
         raise CheckFailed(f"n={sample} but the aggregate carries no small-sample warning")
     if sample >= 3 and warning:
         raise CheckFailed(f"n={sample} should not warn about sample size, got {warning!r}")
     notes.append(
-        f"composite {composite.get('mean'):.4f} "
-        f"(95% CI {composite.get('ci95_low'):.4f}-{composite.get('ci95_high'):.4f}, "
-        f"n={composite.get('n')})"
+        f"company value £{headline.get('mean', 0):,.0f} "
+        f"(95% CI £{headline.get('ci95_low', 0):,.0f}-£{headline.get('ci95_high', 0):,.0f}, "
+        f"n={headline.get('n')})"
     )
 
     # Every metric must be present for every scenario, or aggregation has holes.
@@ -157,8 +155,8 @@ def check(run_dir: Path, *, min_seeds: int, expect_rejections: bool) -> list[str
         if missing:
             raise CheckFailed(f"{scenario_id} is missing {len(missing)} metrics, e.g. "
                               f"{sorted(missing)[:3]}")
-        if not (data.get("composite") or {}).get("group_scores"):
-            raise CheckFailed(f"{scenario_id} publishes a composite with no group breakdown")
+        if not (data.get("headline") or {}).get("n"):
+            raise CheckFailed(f"{scenario_id} publishes no headline company value")
 
     report = (run_dir / "report.html").read_text(encoding="utf-8")
     if "<script src" in report or "@import" in report:

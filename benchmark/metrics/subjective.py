@@ -1,10 +1,9 @@
-"""Subjective metrics, reported separately and excluded from the composite score.
+"""Subjective metrics, reported separately and never as a score.
 
 The brief is explicit that these are heuristics, and that their definitions must be
 documented and their results kept apart from objective measurement. Every metric
 here is tagged ``subjective=True``, which:
 
-* excludes it from :mod:`benchmark.metrics.composite`;
 * moves it into its own section of the HTML report and the leaderboard;
 * marks it in the published metric catalogue.
 

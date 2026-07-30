@@ -51,9 +51,11 @@ What remains available: running episodes for different seeds in parallel on
 separate ports and working directories, which does nothing for a single episode
 but is most of the win for a multi-seed run.
 
-**2. Scenario calibration.** The scenario set was designed against a different
-economy and has not been recalibrated against OpenTTD's, so composite scores are
-not yet meaningful as a cross-model ranking.
+**2. Scenario coverage.** The scenario set has not been exercised enough against
+OpenTTD for its numbers to be published as a cross-model ranking. There is
+nothing to *calibrate* -- the headline is OpenTTD's own company value, which
+needs no anchors -- but the scenarios themselves still need running at scale to
+show they discriminate.
 
 ## What a scenario can actually ask the generator for
 
@@ -223,9 +225,8 @@ of those would stitch two experiments together.
 
 ## What is left
 
-1. **Recalibrating the scenario set against OpenTTD's economy.** Until this is
-   done, composite scores are not a ranking. This is the blocker for everything
-   else.
+1. **Running the scenario set at scale against OpenTTD**, to show it
+   discriminates between models rather than between maps.
 2. **Prebuilt starting networks.** Five scenarios describe a company that already
    has one, and none of them get it, so they currently test the same thing as
    `startup_classic`. Now that savegames are known to work, the clean route is to

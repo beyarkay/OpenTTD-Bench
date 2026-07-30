@@ -205,7 +205,7 @@ class TestManifest:
         assert manifest["prompt"]["template_digest"]
         assert manifest["config"]["digest"]
         assert [entry["digest"] for entry in manifest["scenarios"]]
-        assert manifest["composite_score"]["version"] == "CompositeScore-v1"
+        assert manifest["headline_metric"] == "financial.company_value"
         assert manifest["host"]["python"]
         assert manifest["metric_catalogue"]
 
@@ -243,13 +243,13 @@ class TestMultipleSeeds:
 
         aggregate = summary["aggregate"]
         assert aggregate["episode_count"] == 3
-        composite = aggregate["overall_composite"]
-        assert composite["n"] == 3
-        assert not composite["single_seed_warning"]
+        headline = aggregate["overall_headline"]
+        assert headline["n"] == 3
+        assert not headline["single_seed_warning"]
 
     def test_a_single_seed_summary_carries_its_warning(self, run):
         _, summary = run
-        assert summary["aggregate"]["overall_composite"]["single_seed_warning"]
+        assert summary["aggregate"]["overall_headline"]["single_seed_warning"]
 
 
 class TestResume:

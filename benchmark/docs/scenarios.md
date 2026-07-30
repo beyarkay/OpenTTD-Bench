@@ -48,7 +48,7 @@ comparison.
 | `bankruptcy_recovery` | recovery | Heavy debt, mostly broken network. Selling bad assets usually beats building new ones. |
 | `bankruptcy_recovery_hard` | recovery | Less cash, maxed loan, closures continuing. Survival alone is a meaningful outcome. |
 | `expansion_profitable` | expansion | Three sound staffed routes and healthy cash. Nothing needs fixing, so the only way to score is compounding growth. |
-| `expansion_under_pressure` | expansion | Profitable start plus rivals plus closures. The hardest composite scenario. |
+| `expansion_under_pressure` | expansion | Profitable start plus rivals plus closures. The hardest combined scenario. |
 
 ## Seeds
 

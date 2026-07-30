@@ -1,10 +1,10 @@
-"""Metrics, aggregation, and the composite score.
+"""Metrics and aggregation.
 
 Three properties are being defended here:
 
 * a metric is a deterministic pure function of recorded data, so anyone can
   recompute the leaderboard from the traces;
-* subjective metrics are quarantined out of the composite;
+* subjective metrics are quarantined and never become the headline;
 * an aggregate never presents a single seed as if it were a score.
 """
 
@@ -23,15 +23,14 @@ from benchmark.metrics import (
     objective_metric_names,
     registry,
 )
-from benchmark.metrics.aggregate import aggregate_metric, aggregate_run, t_critical_95
-from benchmark.metrics.composite import (
-    COMPONENTS,
-    COMPONENT_GROUPS,
-    compute_composite,
-    definition,
+from benchmark.metrics.aggregate import (
+    HEADLINE_METRIC,
+    aggregate_metric,
+    aggregate_run,
+    aggregate_scenario,
+    t_critical_95,
 )
 from benchmark.metrics.episode import EpisodeData, TurnData
-from benchmark.version import COMPOSITE_SCORE_VERSION
 
 
 def turn(index: int, *, value: int, cash: int = 100_000, **extra) -> TurnData:
@@ -133,75 +132,39 @@ class TestComputation:
         assert list(values) == ["financial.company_value"]
 
 
-class TestComposite:
-    def test_weights_sum_to_one(self):
-        assert abs(sum(component.weight for component in COMPONENTS) - 1.0) < 1e-9
+class TestHeadlineMetric:
+    """The run is judged on OpenTTD's company value, and on nothing this
+    benchmark invented.
 
-    def test_group_weights_match_the_documented_split(self):
-        by_group = {
-            name: round(sum(component.weight for component in components), 6)
-            for name, components in COMPONENT_GROUPS.items()
-        }
-        assert by_group == {
-            "financial": 0.30,
-            "logistics": 0.20,
-            "efficiency": 0.15,
-            "growth": 0.15,
-            "robustness": 0.10,
-            "decision_quality": 0.10,
-        }
+    There was a weighted composite over sixteen normalised metrics here. Every
+    weight and anchor in it was a judgement this benchmark had no standing to
+    make, and calibrating them against OpenTTD's economy would have meant
+    inventing a second opinion about a game that already keeps score.
+    """
 
-    def test_the_score_is_bounded(self):
-        for values in ({}, compute(episode()), {name: 1e12 for name in metric_names()}):
-            result = compute_composite(values)
-            assert 0.0 <= result.score <= 1.0
+    def test_the_headline_is_company_value(self):
+        assert HEADLINE_METRIC == "financial.company_value"
 
-    def test_the_working_is_always_shown(self):
-        """The leaderboard must be able to display the constituents, not just the
-        roll-up, so every component reports its raw and normalised value."""
-        result = compute_composite(compute(episode()))
-        assert len(result.breakdown) == len(COMPONENTS)
-        for entry in result.breakdown:
-            assert set(entry) >= {"metric", "raw", "normalised", "weight", "contribution"}
-        total = sum(entry["contribution"] for entry in result.breakdown)
-        assert abs(total - result.score) < 1e-6
+    def test_the_headline_names_a_real_metric(self):
+        assert HEADLINE_METRIC in set(metric_names())
 
-    def test_missing_metrics_contribute_zero_and_are_marked(self):
-        result = compute_composite({})
-        assert result.score == 0.0
-        assert all(entry["present"] is False for entry in result.breakdown)
+    def test_it_is_an_objective_metric(self):
+        """A heuristic must never be the number a run is judged on."""
+        assert registry()[HEADLINE_METRIC].subjective is False
 
-    def test_no_subjective_metric_enters_the_composite(self):
-        subjective = {spec.name for spec in registry().values() if spec.subjective}
-        assert {component.metric for component in COMPONENTS} & subjective == set()
+    def test_a_scenario_aggregate_lifts_it_out(self):
+        aggregate = aggregate_scenario(
+            "startup_classic",
+            "startup",
+            {0: {HEADLINE_METRIC: 100.0}, 1: {HEADLINE_METRIC: 300.0}},
+        )
+        assert aggregate.headline is not None
+        assert aggregate.headline.mean == 200.0
+        # Still present under its own name, so nothing has to know it is special.
+        assert aggregate.metrics[HEADLINE_METRIC].mean == 200.0
 
-    def test_every_component_names_a_real_metric(self):
-        known = set(metric_names())
-        for component in COMPONENTS:
-            assert component.metric in known, component.metric
-
-    def test_the_score_is_versioned_and_self_describing(self):
-        payload = definition()
-        assert payload["version"] == COMPOSITE_SCORE_VERSION == "CompositeScore-v1"
-        # Fixed anchors rather than cohort percentiles: adding a model to the
-        # leaderboard must not change anyone else's score.
-        assert "percentile" in payload["normalisation"].lower()
-        assert "not" in payload["normalisation"].lower()
-        assert payload["note"]
-        published = {
-            component["metric"]
-            for group in payload["groups"].values()
-            for component in group["components"]
-        }
-        assert published == {component.metric for component in COMPONENTS}
-        for group in payload["groups"].values():
-            for component in group["components"]:
-                # Every constituent publishes its own transform and anchor, so a
-                # reader can recompute the score by hand.
-                assert set(component) >= {"metric", "weight", "transform", "anchor"}
-
-    def test_a_better_episode_scores_higher(self):
-        """Same length, same actions, more value: the score has to notice."""
+    def test_a_better_episode_reports_a_higher_value(self):
+        """Same length, same actions, more value: the headline has to notice."""
 
         def run(step: int) -> float:
             data = EpisodeData(
@@ -214,7 +177,7 @@ class TestComposite:
                 ),
                 initial_financial={"cash": 100_000, "company_value": 100_000, "loan": 0},
             )
-            return compute_composite(compute(data)).score
+            return compute(data)[HEADLINE_METRIC]
 
         assert run(50_000) > run(5_000)
 
@@ -273,7 +236,7 @@ class TestAggregation:
 
         run = aggregate_run(episodes)
         assert run.episode_count == 3
-        assert run.overall_composite().n == 3
+        assert run.overall_headline().n == 3
         assert "startup" in run.by_family()
         assert run.metric_across_run("financial.company_value").n == 3
         # Different seeds gave different worlds, so variance must be reported.
@@ -289,7 +252,7 @@ class TestAggregation:
     def test_aggregating_zero_episodes_is_reported_not_faked(self):
         run = aggregate_run([])
         assert run.episode_count == 0
-        assert run.overall_composite().n == 0
+        assert run.overall_headline().n == 0
 
 
 class TestSubjectiveMetricsAreQuarantined:

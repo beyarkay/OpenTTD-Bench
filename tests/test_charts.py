@@ -32,12 +32,11 @@ SUMMARY = {
     "usage": {"total_tokens": 100, "reasoning_tokens": 0},
     "wall_time_seconds": 12.0,
     "manifest": {"versions": {"benchmark_version": "0.1.0"}, "provider": {"model": "m"}},
-    "aggregate": {"overall_composite": {"mean": 0.5, "n": 2}, "per_scenario": {}, "metrics": {}},
+    "aggregate": {"overall_headline": {"mean": 5000.0, "n": 2}, "scenarios": {}, "metrics": {}},
     "episodes": [
         {
             "scenario_id": "startup_classic",
             "seed": seed,
-            "composite": 0.5,
             "company_value": 1000,
             "turns": 3,
             "metrics": {},
@@ -157,3 +156,24 @@ def _config(html: str) -> dict:
 
 def _height(html: str) -> int:
     return int(re.search(r"height:(\d+)px", html).group(1))
+
+
+class TestScriptOrdering:
+    """The registry must exist before any chart registers itself.
+
+    Charts emit an inline script as the body is parsed. When the library sat at
+    the end of the body, every one of those ran against an undefined
+    `window.benchCharts`, threw, and no chart was drawn -- while the HTML still
+    contained every canvas and every config, so nothing about the output looked
+    wrong.
+    """
+
+    def test_the_registry_is_defined_before_the_first_chart_registers(self):
+        html = render_run_report(SUMMARY)
+        defines = html.index("window.benchCharts = []")
+        first_push = html.index("window.benchCharts.push")
+        assert defines < first_push, "charts register before the registry exists"
+
+    def test_the_library_is_defined_before_the_first_canvas(self):
+        html = render_run_report(SUMMARY)
+        assert html.index("Chart.js v4.4.1") < html.index("<canvas")

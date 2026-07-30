@@ -114,14 +114,14 @@ def _cmd_run(args: argparse.Namespace) -> int:
     finally:
         runner.close()
 
-    aggregate = summary.get("aggregate", {}).get("overall_composite", {})
+    aggregate = summary.get("aggregate", {}).get("overall_headline", {})
     print()
     print(f"run          {summary['run_id']}")
     print(f"output       {config.output_path}")
     print(f"episodes     {summary['episode_count']} ({summary['failed_episode_count']} failed)")
     print(
-        f"composite    {aggregate.get('mean', 0):.4f} "
-        f"(95% CI {aggregate.get('ci95_low', 0):.4f}-{aggregate.get('ci95_high', 0):.4f}, "
+        f"value        £{aggregate.get('mean', 0):,.0f} "
+        f"(95% CI £{aggregate.get('ci95_low', 0):,.0f}-£{aggregate.get('ci95_high', 0):,.0f}, "
         f"n={aggregate.get('n', 0)})"
     )
     if aggregate.get("single_seed_warning"):

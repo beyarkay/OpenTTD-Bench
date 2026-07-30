@@ -4,7 +4,7 @@
 per-metric list is `python -m benchmark list metrics` (also embedded in every run's
 `manifest.json`, so a run is self-describing).
 
-See [scoring.md](scoring.md) for the composite score and aggregation.
+See [scoring.md](scoring.md) for the headline metric and aggregation.
 
 ## Reading them correctly
 
@@ -56,7 +56,7 @@ recorded data — the subjectivity is in the *choice* of formula, not its evalua
 and each docstring states its operational definition in full, because "aesthetic
 network score" means nothing without one.
 
-They are excluded from the composite, rendered in their own report section with a
+They are never presented as a score, rendered in their own report section with a
 warning, and marked in the catalogue. Anyone who disagrees with a definition can
 compute their own from the preserved raw traces, which is the point of keeping
 everything.
@@ -288,7 +288,7 @@ All 143 metrics, generated from the registry. `direction` is the sense in which 
 | `risk.revenue_concentration` | ratio | lower | Share of all delivered units accounted for by the single largest cargo type. High values mean the company depends on one commodity, which the adverse scenarios punish. |
 | `risk.safety_margin` | turns | higher | Mean number of turns of average cost covered by cash on hand. A direct read on how close to the edge the company operated. Capped at 100. |
 
-### Subjective (8) These are heuristics whose definition is a judgement call. They are excluded from the composite score and reported separately.
+### Subjective (8) These are heuristics whose definition is a judgement call. They are never presented as a score, and reported separately.
 
 | Metric | Unit | Direction | Definition |
 |---|---|---|---|

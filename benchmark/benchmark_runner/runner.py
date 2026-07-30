@@ -40,8 +40,7 @@ if TYPE_CHECKING:
 from .. import metrics as metrics_module
 from ..core.jsonio import read_json
 from ..env import create_environment
-from ..metrics.aggregate import aggregate_run
-from ..metrics.composite import compute_composite, definition as composite_definition
+from ..metrics.aggregate import HEADLINE_METRIC, aggregate_run
 from ..metrics.episode import EpisodeData, TurnData
 from ..prompts import PromptBuilder, TurnFeedback
 from ..providers import create_provider
@@ -76,7 +75,6 @@ class EpisodeResult:
     episode: EpisodeData
     metrics: dict[str, float] = field(default_factory=dict)
     metric_errors: dict[str, str] = field(default_factory=dict)
-    composite: dict[str, Any] = field(default_factory=dict)
 
     def to_dict(self) -> dict[str, Any]:
         return {
@@ -84,7 +82,6 @@ class EpisodeResult:
             "seed": self.seed,
             "metrics": self.metrics,
             "metric_errors": self.metric_errors,
-            "composite": self.composite,
             "episode": self.episode.to_dict(),
         }
 
@@ -152,7 +149,7 @@ class BenchmarkRunner:
                 for scenario in scenarios
             ],
             "metric_catalogue": metrics_module.catalogue(),
-            "composite_score": composite_definition(),
+            "headline_metric": HEADLINE_METRIC,
             "host": {
                 # Recorded for cost and wall-time context only. Results must not
                 # depend on any of it -- the determinism tests assert that.
@@ -356,13 +353,11 @@ class BenchmarkRunner:
             episode=episode,
             metrics=values,
             metric_errors=errors,
-            composite=compute_composite(values).to_dict(),
         )
         self.artifacts.write_episode(paths, result.to_dict())
         self._progress(
             f"{label}: done in {episode.turn_count} turns, "
-            f"value £{int(episode.final.company_value):,}, "
-            f"composite {result.composite.get('score', 0):.3f}"
+            f"company value £{int(episode.final.company_value):,}"
         )
         return result
 
@@ -688,7 +683,6 @@ class BenchmarkRunner:
             episode=EpisodeData.from_dict(data["episode"]),
             metrics=dict(data.get("metrics") or {}),
             metric_errors=dict(data.get("metric_errors") or {}),
-            composite=dict(data.get("composite") or {}),
         )
 
     # -- summary and report ------------------------------------------------
@@ -735,7 +729,6 @@ class BenchmarkRunner:
                     "seed": result.seed,
                     "termination_reason": result.episode.termination_reason,
                     "turns": result.episode.turn_count,
-                    "composite": result.composite.get("score", 0.0),
                     "company_value": result.episode.final.company_value,
                     "metrics": result.metrics,
                     "series": _turn_series(result.episode),

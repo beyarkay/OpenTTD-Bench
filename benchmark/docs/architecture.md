@@ -27,7 +27,7 @@
               └───────────────┬───────────────┘
                               ▼
               ┌──────────────────────────────────┐
-              │ metrics → aggregate → composite  │
+              │ metrics → aggregate → headline   │
               │ → report.html / run_summary.json │
               │ → dashboard / leaderboard        │
               │ → replay viewer                  │
@@ -112,7 +112,7 @@ benchmark/
   providers/         Provider ABC, HTTP transport, pricing, six adapters
   prompts/v1/        versioned prompt templates
   benchmark_runner/  config, memory, parsing, validation, artefacts, runner, CLI
-  metrics/           registry, twelve category modules, composite, aggregation
+  metrics/           registry, twelve category modules, aggregation
   scenarios/<id>/    one directory per scenario
   replay/            reader, static viewer
   dashboard/         per-run report, cross-run leaderboard, charts, CSS

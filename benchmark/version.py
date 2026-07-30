@@ -20,9 +20,6 @@ PROTOCOL_VERSION = "1"
 #: Version of the prompt template family used by default.
 DEFAULT_PROMPT_VERSION = "v1"
 
-#: Version of the default composite score formula.
-COMPOSITE_SCORE_VERSION = "CompositeScore-v1"
-
 #: OpenTTD release the ``openttd`` environment adapter is pinned against.
 OPENTTD_PINNED_VERSION = "14.1"
 
@@ -34,6 +31,5 @@ def version_manifest() -> dict[str, str]:
         "benchmark_version": BENCHMARK_VERSION,
         "protocol_version": PROTOCOL_VERSION,
         "prompt_version": DEFAULT_PROMPT_VERSION,
-        "composite_score_version": COMPOSITE_SCORE_VERSION,
         "openttd_pinned_version": OPENTTD_PINNED_VERSION,
     }

@@ -2,15 +2,15 @@
 
 ## Principles
 
-1. **Objective metrics are the product.** 143 metrics across twelve categories are
-   computed and published independently. Any specific claim about a model should
-   cite the metric that supports it.
-2. **No single scalar is the target.** A composite score exists for convenience.
-   It is versioned, its formula is published with every run, and no leaderboard
-   renders it without its constituents.
+1. **The headline is OpenTTD's own number.** A run is judged on
+   `financial.company_value` — what the game says the company is worth at the end
+   of the episode. Nothing about it is this benchmark's opinion.
+2. **Objective metrics are the explanation.** 143 metrics across twelve categories
+   are computed and published independently. Any specific claim about a model
+   should cite the metric that supports it.
 3. **Subjective metrics are quarantined.** Eight heuristics are computed and
-   published, in their own section, with their operational definitions attached, and
-   excluded from the composite.
+   published, in their own section, with their operational definitions attached,
+   and are never presented as a score.
 4. **Never a single run.** Every aggregate carries n, median, best, worst, a 95%
    confidence interval and a coefficient of variation. Fewer than three seeds
    triggers an inline warning in the report and the leaderboard.
@@ -53,7 +53,7 @@ every run's `manifest.json`.
 | model_behaviour | 17 | Tokens, latency, cost, retries, cost per £1M of value |
 | exploration | 8 | Towns and industries reached, technology adoption |
 | risk | 8 | Debt ratio, reserves, aggressiveness, concentration |
-| subjective | 8 | Documented heuristics, excluded from the composite |
+| subjective | 8 | Documented heuristics, never presented as a score |
 
 ### Metrics worth reading carefully
 
@@ -76,33 +76,30 @@ Some metrics are easy to misread, so their definitions are deliberately narrow:
   per-token price (local models). Check `pricing_known` in the manifest before
   comparing costs; the fixed-token-budget leaderboard exists for this case.
 
-## Composite score
+## Why there is no composite score
 
-Version: **CompositeScore-v1**. A transparent weighted sum of 15 normalised
-objective metrics in six groups:
+There was one: a weighted sum of fifteen normalised metrics in six groups, with
+fixed anchors and a version string. It has been removed, and its removal is the
+point rather than a simplification.
 
-| Group | Weight | Metrics |
-|---|---|---|
-| financial | 0.30 | value growth, operating margin, ROI |
-| logistics | 0.20 | cargo delivered, route validity, station utilisation |
-| efficiency | 0.15 | construction efficiency, vehicle lifetime utilisation |
-| growth | 0.15 | CAGR, time to first delivery |
-| robustness | 0.10 | survived, recovery after closure, cash-crisis turns |
-| decision_quality | 0.10 | repeated rejections, thrashing, parse failures |
+Every weight in it was a claim about what matters — that logistics is worth 0.20
+and robustness 0.10 — and every anchor was a claim about what good looks like,
+that £2M of value growth "scores 1.0". The benchmark had no standing to make
+either claim. Worse, both were tuned against a reference simulator whose economy
+has since been deleted, so against real OpenTTD they were calibrated to nothing
+at all. Recalibrating would have meant inventing a fresh opinion about a game
+that already keeps score.
 
-Normalisation uses **fixed documented anchors**, not cohort percentiles. Percentile
-scoring would mean a model's score changed when unrelated models were added to the
-leaderboard, which is incompatible with reproducibility. Transforms are `unit`,
-`linear`, `log` (for money and volume, which span orders of magnitude),
-`inverse_unit`, `inverse_linear` and `ratio_around_one`.
+**Company value is that score.** It needs no anchors, no weights and no version
+string. It is not a perfect measure of skill — a company can look good on a
+generous map, which is exactly why multi-seed aggregation is mandatory — but it
+is not arbitrary, and nobody has to be talked into what it means.
 
-A missing metric contributes zero rather than being skipped, so the score always
-sits on the same 0–1 scale and a run measured in less detail cannot look better than
-one measured in full.
+`growth.value_growth` is published beside it, which subtracts the starting value
+so scenarios beginning with different capital stay comparable.
 
-Changing any weight or anchor requires a **new version string**. Old results keep
-their recorded version, so a leaderboard can always say which formula produced a
-number.
+Everything else is still computed, still published, and now honestly framed:
+description, not score.
 
 ## Aggregation
 
@@ -119,12 +116,11 @@ means, so a scenario run with more seeds is not silently down-weighted.
 
 Three, because one axis cannot serve every reader:
 
-- **Composite** — ranked by mean, always beside median/best/worst/CI/CV and the
-  composite's own constituent groups.
-- **Cost-constrained** — composite per dollar. Models with no published price are
-  *omitted with a note*, never shown as free.
-- **Fixed inference budget** — composite per million tokens. Provider-independent,
-  so local and hosted models rank on the same axis.
+- **Company value** — ranked by mean, always beside median/best/worst/CI/CV.
+- **Cost-constrained** — company value per dollar. Models with no published price
+  are *omitted with a note*, never shown as free.
+- **Fixed inference budget** — company value per million tokens.
+  Provider-independent, so local and hosted models rank on the same axis.
 
 Rows are grouped by **agent configuration digest**. Rows with different digests are
 separated with an explanation: comparing a stateful 256k-memory run against a
