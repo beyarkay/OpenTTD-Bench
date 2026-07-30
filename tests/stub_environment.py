@@ -13,6 +13,8 @@ behaviour that the real thing does not have.
 
 from __future__ import annotations
 
+import json
+from pathlib import Path
 from typing import Any
 
 from benchmark.env import ActionOutcome, TurnReport
@@ -40,7 +42,36 @@ class StubEnvironment:
         self._cash = 100_000
         self._total_turns = int(getattr(scenario, "params", {}).get("turns", 4))
         self.applied = []
+        # Stands in for OpenTTD's ``-g``: the world comes from the file rather
+        # than from generation. Enough to exercise the runner's resume path
+        # without launching a game.
+        savegame = self.options.get("load_savegame")
+        if savegame and Path(savegame).exists():
+            world = json.loads(Path(savegame).read_text(encoding="utf-8"))
+            self._cash = int(world["cash"])
+            self._turn = int(world["turn"])
         return self.observe()
+
+    # -- checkpointing ----------------------------------------------------
+
+    def save_to(self, destination: str | Path) -> Path:
+        target = Path(destination)
+        target.parent.mkdir(parents=True, exist_ok=True)
+        target.write_text(
+            json.dumps({"cash": self._cash, "turn": self._turn}), encoding="utf-8"
+        )
+        return target
+
+    def checkpoint_state(self) -> dict[str, Any]:
+        return {
+            "turn": self._turn,
+            "date": self.game_date,
+            "days_per_turn": 30,
+            "openttd_version": "14.1",
+        }
+
+    def restore_turn(self, checkpoint: dict[str, Any]) -> None:
+        self._turn = int(checkpoint.get("turn", 0))
 
     def observe(self) -> dict[str, Any]:
         return {

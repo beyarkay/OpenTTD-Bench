@@ -9,10 +9,20 @@ The loop for one turn is deliberately linear and fully recorded:
 5. validate and execute each action through the three-stage validator
 6. advance simulated time by one turn
 7. snapshot metrics, write the six artefacts, append to the replay log
+8. checkpoint: ask OpenTTD to save the world, and record the position in it
 
-There is no resume. OpenTTD savegames are not portable across builds, so a
-checkpoint could not honestly promise that a continued episode ran in the same
-world as the one it interrupted. An interrupted run starts over.
+Resume works through OpenTTD's own savegames. This file previously said it could
+not, on the grounds that savegames "are not portable" -- that was asserted rather
+than measured, and it is wrong. Measured against 14.1: ``rcon save`` writes a
+file, a server started with ``-g`` on it comes back at the same date with the
+same company and money, and the GameScript bridge reloads with it and answers.
+
+What resume does *not* claim is that a continued episode is byte-identical to an
+uninterrupted one. It cannot be: the model is re-prompted, and models are not
+deterministic. What the checkpoint guards protect is narrower and achievable --
+that the world, scenario, harness, agent and provider on the far side of the seam
+are the same ones as on the near side, so the two halves belong to one experiment.
+A checkpoint failing any of those guards is discarded and the episode restarts.
 """
 
 from __future__ import annotations
@@ -37,7 +47,12 @@ from ..prompts import PromptBuilder, TurnFeedback
 from ..providers import create_provider
 from ..providers.base import Completion, Message, Provider, ProviderError, Usage
 from ..scenarios import Scenario, load_scenario, load_suite
-from ..version import BENCHMARK_VERSION, PROTOCOL_VERSION, version_manifest
+from ..version import (
+    BENCHMARK_VERSION,
+    OPENTTD_PINNED_VERSION,
+    PROTOCOL_VERSION,
+    version_manifest,
+)
 from .artifacts import EpisodePaths, RunArtifacts
 from .config import RunConfig
 from .memory import AgentMemory, TurnMemory
@@ -238,12 +253,11 @@ class BenchmarkRunner:
         paths = self.artifacts.episode_paths(scenario.scenario_id, seed)
         paths.root.mkdir(parents=True, exist_ok=True)
 
-        if paths.is_complete and self.config.skip_completed_episodes:
+        if paths.is_complete and self.config.resume:
             self._progress(f"{label}: already complete, skipping")
             return self._load_completed(paths)
 
         total_turns = self._turns_for(scenario)
-        environment = create_environment(**self.config.environment_options)
         memory = AgentMemory(
             mode=self.config.agent.memory_mode,
             budget_tokens=self.config.agent.memory_budget_tokens,
@@ -254,20 +268,50 @@ class BenchmarkRunner:
         turn_records: list[TurnData] = []
         initial_financial: dict[str, Any] = {}
 
-        # A fresh episode every time; see the module docstring on resume.
-        for stale in (paths.replay_file,):
-            if stale.exists():
-                stale.unlink()
-        self.artifacts.discard_turns_after(paths, 0)
+        checkpoint = self._usable_checkpoint(paths, scenario, total_turns)
+        options = dict(self.config.environment_options)
+        if checkpoint is not None:
+            options["load_savegame"] = str(paths.savegame_file)
+        environment = create_environment(**options)
+
+        if checkpoint is None:
+            # Start over: drop anything an interrupted attempt left behind, so the
+            # recorded episode describes one run rather than the tail of another.
+            if paths.replay_file.exists():
+                paths.replay_file.unlink()
+            self.artifacts.discard_turns_after(paths, 0)
+            self.artifacts.clear_checkpoint(paths)
+            resume_from = 0
+        else:
+            resume_from = int(checkpoint["turn"])
+            # Turns after the checkpoint ran, but the world they made was never
+            # saved, so they are re-played from the world that was.
+            self.artifacts.discard_turns_after(paths, resume_from)
+            self.artifacts.truncate_replay(paths, resume_from)
+            turn_records = self._load_turn_records(paths, resume_from)
+            initial_financial = dict(checkpoint.get("initial_financial") or {})
+            memory.restore(checkpoint.get("memory") or {})
+            self._progress(
+                f"{label}: resuming from turn {resume_from} of {total_turns} "
+                f"({checkpoint.get('date', '?')})"
+            )
+
         environment.reset(effective_scenario, seed)
-        initial_financial = self._financial_snapshot(environment)
+        if checkpoint is not None:
+            environment.restore_turn(checkpoint)
+        else:
+            initial_financial = self._financial_snapshot(environment)
 
         episode_started = time.monotonic()
-        feedback: TurnFeedback | None = None
+        feedback: TurnFeedback | None = (
+            TurnFeedback.from_dict(checkpoint["feedback"])
+            if checkpoint and checkpoint.get("feedback")
+            else None
+        )
         termination = "turn_limit"
 
         try:
-            for turn_index in range(total_turns):
+            for turn_index in range(resume_from, total_turns):
                 turn_number = turn_index + 1
                 record, feedback, done, reason = self._run_turn(
                     environment=environment,
@@ -283,6 +327,15 @@ class BenchmarkRunner:
                     termination = reason or "done"
                     self._progress(f"{label}: ended early at turn {turn_number} ({termination})")
                     break
+                self._write_checkpoint(
+                    environment=environment,
+                    paths=paths,
+                    scenario=scenario,
+                    memory=memory,
+                    feedback=feedback,
+                    initial_financial=initial_financial,
+                    total_turns=total_turns,
+                )
         finally:
             environment.close()
 
@@ -507,6 +560,117 @@ class BenchmarkRunner:
 
     # -- resume support ----------------------------------------------------
 
+    def _write_checkpoint(
+        self,
+        *,
+        environment: "OpenTTDEnvironment",
+        paths: EpisodePaths,
+        scenario: Scenario,
+        memory: AgentMemory,
+        feedback: TurnFeedback | None,
+        initial_financial: dict[str, Any],
+        total_turns: int,
+    ) -> None:
+        """Save the world and the position in it, after a completed turn.
+
+        The savegame goes first and the JSON second, so a crash between them
+        leaves a savegame with no checkpoint -- which reads as "no checkpoint" and
+        restarts the episode, rather than as a position pointing into a world that
+        was never written.
+
+        The previous turn's feedback is part of the checkpoint because that block
+        belongs to the *next* prompt. A resume that dropped it would send a prompt
+        subtly different from the one an uninterrupted run sends, and a model given
+        a different prompt may act differently -- which is exactly what resume must
+        not change.
+
+        A checkpoint that cannot be written is not fatal. Losing the ability to
+        resume is worse than not having it, but it is far better than losing an
+        episode that is otherwise running fine.
+        """
+        try:
+            environment.save_to(paths.savegame_file)
+        except Exception as error:
+            self._progress(f"  checkpoint skipped: {error}")
+            return
+
+        state = environment.checkpoint_state()
+        state.update(
+            {
+                "scenario_id": scenario.scenario_id,
+                "scenario_digest": scenario.digest,
+                "total_turns": total_turns,
+                "benchmark_version": BENCHMARK_VERSION,
+                "protocol_version": PROTOCOL_VERSION,
+                "agent_config_digest": self.config.agent.digest,
+                "provider_config_digest": self.provider.config_digest(),
+                "initial_financial": dict(initial_financial),
+                "memory": memory.snapshot(),
+                "feedback": feedback.to_dict() if feedback else None,
+            }
+        )
+        self.artifacts.write_checkpoint(paths, state)
+
+    #: Checkpoint fields that must match this run for a resume to be honest.
+    #: Each one, if it differed, would blend two experiments into one recorded
+    #: result: a changed world, a changed harness, a changed agent or a changed
+    #: model are all reasons the second half would not belong with the first.
+    _CHECKPOINT_GUARDS: tuple[tuple[str, str], ...] = (
+        ("scenario_digest", "the scenario's parameters changed"),
+        ("benchmark_version", "the benchmark version changed"),
+        ("protocol_version", "the protocol version changed"),
+        ("agent_config_digest", "the agent configuration changed"),
+        ("provider_config_digest", "the provider configuration changed"),
+        ("openttd_version", "the pinned OpenTTD version changed"),
+    )
+
+    def _usable_checkpoint(
+        self, paths: EpisodePaths, scenario: Scenario, total_turns: int
+    ) -> dict[str, Any] | None:
+        """A checkpoint this run may legitimately continue from, or None.
+
+        Every guard here is a reason the recorded episode would otherwise be two
+        different experiments stitched together at the seam.
+        """
+        if not self.config.resume:
+            return None
+        checkpoint = self.artifacts.read_checkpoint(paths)
+        if checkpoint is None:
+            return None
+
+        current = {
+            "scenario_digest": scenario.digest,
+            "benchmark_version": BENCHMARK_VERSION,
+            "protocol_version": PROTOCOL_VERSION,
+            "agent_config_digest": self.config.agent.digest,
+            "provider_config_digest": self.provider.config_digest(),
+            "openttd_version": OPENTTD_PINNED_VERSION,
+        }
+        for key, reason in self._CHECKPOINT_GUARDS:
+            if checkpoint.get(key) != current[key]:
+                self._progress(f"  discarding checkpoint: {reason}")
+                self.artifacts.clear_checkpoint(paths)
+                return None
+
+        turn = int(checkpoint.get("turn", 0))
+        if not 0 < turn < total_turns:
+            # Zero has nothing to resume; at or beyond the limit the episode was
+            # already over and the run should be recomputing its result, not
+            # playing on past the horizon the agent was told about.
+            self.artifacts.clear_checkpoint(paths)
+            return None
+        if int(checkpoint.get("total_turns", total_turns)) != total_turns:
+            self._progress("  discarding checkpoint: the turn limit changed")
+            self.artifacts.clear_checkpoint(paths)
+            return None
+        # The recorded turns have to reach the checkpoint, or there is no
+        # transcript position to pair the saved world with.
+        if self.artifacts.completed_turns(paths) < turn:
+            self._progress("  discarding checkpoint: its turn artefacts are missing")
+            self.artifacts.clear_checkpoint(paths)
+            return None
+        return checkpoint
+
     def _load_turn_records(self, paths: EpisodePaths, turns: int) -> list[TurnData]:
         records: list[TurnData] = []
         for turn in range(1, turns + 1):
@@ -574,6 +738,7 @@ class BenchmarkRunner:
                     "composite": result.composite.get("score", 0.0),
                     "company_value": result.episode.final.company_value,
                     "metrics": result.metrics,
+                    "series": _turn_series(result.episode),
                 }
                 for result in results
             ],
@@ -595,6 +760,48 @@ class BenchmarkRunner:
     def close(self) -> None:
         if self._provider is not None:
             self._provider.close()
+
+
+#: Per-turn series carried in the run summary, as
+#: ``name -> (snapshot, key)`` where snapshot is the ``TurnData`` attribute.
+#: Kept to what actually moves over an episode, because every entry is stored
+#: for every turn of every episode.
+_SERIES_FIELDS: tuple[tuple[str, str, str], ...] = (
+    ("cash", "financial", "cash"),
+    ("company_value", "financial", "company_value"),
+    ("loan", "financial", "loan"),
+    ("revenue", "financial", "revenue"),
+    ("costs", "financial", "costs"),
+    ("profit", "financial", "profit"),
+    ("vehicles", "logistics", "vehicles"),
+    ("idle_vehicles", "logistics", "idle_vehicles"),
+    ("units_delivered", "logistics", "units_delivered"),
+    ("stations", "infrastructure", "stations"),
+)
+
+
+def _turn_series(episode: EpisodeData) -> dict[str, list[float]]:
+    """Per-turn values for the report's time-series charts.
+
+    Stored in the run summary rather than recomputed from the turn directories,
+    so a report can be re-rendered from the summary alone -- which is what makes
+    the summary the machine-readable artefact it claims to be.
+    """
+    series: dict[str, list[float]] = {name: [] for name, _, _ in _SERIES_FIELDS}
+    series["turn"] = []
+    series["actions_proposed"] = []
+    series["actions_rejected"] = []
+
+    for turn in episode.turns:
+        series["turn"].append(float(turn.turn))
+        for name, snapshot, key in _SERIES_FIELDS:
+            values = getattr(turn, snapshot, None) or {}
+            series[name].append(float(values.get(key, 0) or 0))
+        series["actions_proposed"].append(float(len(turn.actions)))
+        series["actions_rejected"].append(
+            float(sum(1 for record in turn.actions if not record.get("accepted")))
+        )
+    return series
 
 
 class _ScenarioView:

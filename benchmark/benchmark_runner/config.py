@@ -155,11 +155,12 @@ class RunConfig:
     #: Override the per-scenario turn count. Zero means use the scenario's own.
     max_turns: int = 0
     output_dir: str = "results"
-    #: Skip episodes that already have a complete ``episode.json`` in the output
-    #: directory. Episodes themselves never resume -- OpenTTD savegames are not
-    #: portable, so a half-finished episode always starts over -- but a run that
-    #: died on seed 4 should not replay seeds 0 to 3 to get back there.
-    skip_completed_episodes: bool = True
+    #: Reuse work an earlier attempt already did: skip episodes that finished, and
+    #: continue interrupted ones from their checkpoint. Off replays everything.
+    #: A checkpoint is only continued from when the scenario, harness, agent,
+    #: model and pinned OpenTTD version all still match -- see
+    #: ``benchmark/docs/reproducibility.md``.
+    resume: bool = True
     #: Stop the whole run on the first unrecoverable episode error rather than
     #: recording the failure and continuing.
     fail_fast: bool = False
@@ -183,7 +184,7 @@ class RunConfig:
     def digest(self) -> str:
         """Hash of everything that affects results.
 
-        Excludes ``output_dir``, ``skip_completed_episodes``, ``fail_fast`` and
+        Excludes ``output_dir``, ``resume``, ``fail_fast`` and
         ``run_name``: where results are written and how failures are handled must
         not change the identity of the run.
         """
@@ -232,7 +233,7 @@ class RunConfig:
             "seeds": list(self.seeds),
             "max_turns": self.max_turns,
             "output_dir": self.output_dir,
-            "skip_completed_episodes": self.skip_completed_episodes,
+            "resume": self.resume,
             "fail_fast": self.fail_fast,
             "digest": self.digest,
             "run_id": self.run_id,
@@ -270,7 +271,7 @@ class RunConfig:
             seeds=tuple(data.get("seeds") or ()),
             max_turns=int(data.get("max_turns", 0)),
             output_dir=data.get("output_dir", "results"),
-            skip_completed_episodes=bool(data.get("skip_completed_episodes", True)),
+            resume=bool(data.get("resume", True)),
             fail_fast=bool(data.get("fail_fast", False)),
         )
 

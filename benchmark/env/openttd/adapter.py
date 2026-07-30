@@ -20,7 +20,9 @@ GameScript is the whole bridge: no AI script, no second channel, no patched bina
 from __future__ import annotations
 
 import json
+import shutil
 import time
+from pathlib import Path
 from typing import Any
 
 from ...core.jsonio import dumps
@@ -84,6 +86,8 @@ class OpenTTDEnvironment:
         self._events: list[dict[str, Any]] = []
         self._done = False
         self._termination_reason = ""
+        self._seed = 0
+        self._work_dir: Path | None = None
         #: Scenario parameters OpenTTD cannot honour, surfaced in ``version_info``
         #: so a run records what it was asked for but did not get.
         self._unsupported_params: list[str] = []
@@ -95,12 +99,11 @@ class OpenTTDEnvironment:
     def reset(self, scenario: Any, seed: int) -> dict[str, Any]:
         if not self.allow_preview:
             raise EnvironmentError_(
-                "The 'openttd' environment is a preview: its GameScript bridge has not been "
-                "verified end-to-end, so results from it are not comparable with 'sim' "
-                "results and must not be published.\n"
-                "Pass allow_preview=true in the provider/environment options to use it for "
-                "development, or use environment 'sim' for measurement.\n"
-                "See benchmark/docs/openttd-setup.md for what is and is not verified."
+                "OpenTTD-Bench is a preview: the scenario set has not been calibrated "
+                "against OpenTTD's economy, so composite scores are not comparable "
+                "across configurations and must not be published as model scores.\n"
+                "Pass allow_preview=true in environment_options to run it anyway.\n"
+                "See benchmark/docs/openttd-setup.md for what is and is not established."
             )
 
         params = dict(getattr(scenario, "params", {}) or {})
@@ -110,6 +113,7 @@ class OpenTTDEnvironment:
         self._done = False
         self._termination_reason = ""
         self._events = []
+        self._seed = seed
 
         binary = discover_binary(self.options.get("binary"))
         if binary is None:
@@ -118,7 +122,6 @@ class OpenTTDEnvironment:
                 "OPENTTD_BINARY to a path."
             )
 
-        from pathlib import Path
 
         work_dir = Path(
             self.options.get("work_dir")
@@ -126,9 +129,16 @@ class OpenTTDEnvironment:
         )
         map_x, map_y = map_exponents(params)
         self._unsupported_params = unsupported_params(params)
+        # A savegame supersedes the generator: the world is whatever the file
+        # holds, and the turn counter comes with it rather than restarting at 0.
+        resume_from = self.options.get("load_savegame") or getattr(
+            scenario, "starting_savegame", None
+        )
+        self._work_dir = work_dir
         config = ServerConfig(
             binary=binary,
             work_dir=work_dir,
+            load_savegame=Path(resume_from) if resume_from else None,
             seed=seed,
             start_year=int(params.get("start_year", 1950)),
             map_size_x=map_x,
@@ -219,6 +229,56 @@ class OpenTTDEnvironment:
             "[game_scripts] in openttd.cfg names it exactly.\n"
             f"Server log:\n{log}"
         )
+
+    # -- checkpointing ----------------------------------------------------
+
+    def save_to(self, destination: "Path | str") -> "Path":
+        """Write OpenTTD's own savegame for the current world to ``destination``.
+
+        The game does the saving; this asks it to, then moves the file where the
+        caller wants it. OpenTTD resolves a bare save name against its own
+        directory layout, which differs by platform, so the result is located by
+        search rather than assumed -- and a save that did not land is an error
+        here rather than a missing file discovered on resume.
+        """
+
+        if self._client is None or self._server is None:
+            raise EnvironmentError_("cannot save: no OpenTTD server is running")
+
+        name = f"bench-turn-{self._turn:04d}"
+        reply = self._client.rcon(f"save {name}")
+        written = self._server.find_savegame(name)
+        if written is None:
+            raise EnvironmentError_(
+                f"OpenTTD reported {reply!r} but no savegame named {name}.sav appeared "
+                f"under {self._server.work_dir}. The episode cannot be checkpointed."
+            )
+
+        target = Path(destination)
+        target.parent.mkdir(parents=True, exist_ok=True)
+        shutil.move(str(written), target)
+        return target
+
+    def checkpoint_state(self) -> dict[str, Any]:
+        """The harness-side state that a savegame does not carry.
+
+        OpenTTD restores the world; it knows nothing about which benchmark turn
+        the world is at, or how long a turn is. Without this a resumed episode
+        would replay from turn zero into a world already several turns old and
+        report a horizon that does not exist.
+        """
+        return {
+            "turn": self._turn,
+            "date": self._date,
+            "days_per_turn": self._days_per_turn,
+            "seed": self._seed,
+            "openttd_version": OPENTTD_PINNED_VERSION,
+        }
+
+    def restore_turn(self, checkpoint: dict[str, Any]) -> None:
+        """Adopt the turn position recorded alongside a savegame."""
+        self._turn = int(checkpoint.get("turn", 0))
+        self._days_per_turn = int(checkpoint.get("days_per_turn", self._days_per_turn))
 
     def close(self) -> None:
         if self._client is not None:
@@ -416,10 +476,16 @@ class OpenTTDEnvironment:
 
     @staticmethod
     def _station_view(station: dict[str, Any]) -> dict[str, Any]:
+        kinds = [str(kind) for kind in station.get("kinds") or []]
         return {
             "station_id": station.get("station_id"),
             "name": station.get("name", ""),
             "tile": station.get("tile"),
+            # A list, because OpenTTD merges adjacent stops into one station, so a
+            # bus stop and a truck stop next to each other are one id with both
+            # kinds. ``kind`` is the first, for the common single-kind case.
+            "kinds": kinds,
+            "kind": kinds[0] if kinds else "",
             "waiting": cargo_map(station.get("waiting")),
             # OpenTTD rates 0..255; the benchmark's vocabulary is 0..1 everywhere.
             "ratings": {

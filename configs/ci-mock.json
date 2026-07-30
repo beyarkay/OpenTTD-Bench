@@ -67,5 +67,5 @@
   ],
   "max_turns": 2,
   "output_dir": "results",
-  "skip_completed_episodes": false
+  "resume": false
 }

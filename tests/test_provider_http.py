@@ -277,7 +277,9 @@ def _stub_environment(monkeypatch):
     import benchmark.benchmark_runner.runner as runner_module
     from stub_environment import StubEnvironment
 
-    monkeypatch.setattr(runner_module, "create_environment", lambda **_: StubEnvironment())
+    monkeypatch.setattr(
+        runner_module, "create_environment", lambda **options: StubEnvironment(**options)
+    )
 
 
 @pytest.mark.usefixtures("_stub_environment")

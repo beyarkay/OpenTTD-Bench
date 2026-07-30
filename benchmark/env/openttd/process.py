@@ -88,6 +88,11 @@ class ServerConfig:
     #: one -- the harness simply waits for a reply that will never come.
     debug_levels: dict[str, int] = field(default_factory=lambda: {"script": 4})
     startup_timeout: float = 120.0
+    #: Savegame to load instead of generating a map, passed as ``-g``. When set,
+    #: ``seed`` and every map-generation setting are inert: the world comes from
+    #: the file. The seat AI is not started either -- the savegame already has the
+    #: company, and starting a second one would put a stranger in the game.
+    load_savegame: Path | None = None
 
     def to_dict(self) -> dict[str, Any]:
         return {
@@ -100,6 +105,7 @@ class ServerConfig:
             "map_size_y": self.map_size_y,
             "landscape": self.landscape,
             "ai_opponents": self.ai_opponents,
+            "load_savegame": str(self.load_savegame) if self.load_savegame else None,
             "debug_levels": dict(self.debug_levels),
             "gamescript_name": self.gamescript_name,
             "gamescript_settings": dict(self.gamescript_settings),
@@ -245,11 +251,35 @@ class OpenTTDServer:
         command = [
             str(binary),
             "-D",                                    # dedicated server
-            "-G", str(self.config.seed),             # map generation seed
-            "-t", str(self.config.start_year),
             "-x",                                    # never write config back
             "-c", str(self.work_dir / "openttd.cfg"),
         ]
+        if self.config.load_savegame is not None:
+            savegame = Path(self.config.load_savegame)
+            if not savegame.exists():
+                raise OpenTTDLaunchError(
+                    f"the savegame {savegame} does not exist, so the episode it holds "
+                    "cannot be resumed. Delete the checkpoint to start the episode over."
+                )
+            # A savegame OpenTTD cannot read is not a launch failure: it generates
+            # a fresh map instead and starts normally. Nothing downstream can tell
+            # the difference, so an episode would silently resume into a different
+            # world. Refusing on an obviously-unreadable file catches the case this
+            # actually happened in -- a save moved before the game finished writing.
+            if savegame.stat().st_size == 0:
+                raise OpenTTDLaunchError(
+                    f"the savegame {savegame} is empty. OpenTTD would silently "
+                    "generate a fresh map instead of refusing, so the episode would "
+                    "resume into a world unrelated to the one it left."
+                )
+            # No -G or -t: the world comes from the file, and passing generation
+            # arguments alongside it would suggest they still apply.
+            command += ["-g", str(savegame)]
+        else:
+            command += [
+                "-G", str(self.config.seed),         # map generation seed
+                "-t", str(self.config.start_year),
+            ]
         if self.config.debug_levels:
             command += [
                 "-d",
@@ -284,7 +314,11 @@ class OpenTTDServer:
                 f"Last log lines:\n{tail}"
             )
 
-        self.start_seat_ai()
+        # A loaded savegame already contains the company the bridge acts as.
+        # Starting the seat AI again would found a second one, and the bridge
+        # would then be building for a company that owns none of the network.
+        if self.config.load_savegame is None:
+            self.start_seat_ai()
 
     def start_seat_ai(self) -> None:
         """Found the company the GameScript bridge will act as.
@@ -324,6 +358,40 @@ class OpenTTDServer:
             raise OpenTTDLaunchError("the server is not running")
         self._process.stdin.write((command + "\n").encode("utf-8"))
         self._process.stdin.flush()
+
+    def savegame_dir(self) -> Path:
+        """Where OpenTTD writes the files ``save <name>`` produces."""
+        return self.work_dir / "save"
+
+    def find_savegame(self, name: str, *, timeout: float = 30.0) -> Path | None:
+        """Locate the savegame ``save <name>`` wrote, once it is fully written.
+
+        Two things make this more than a path join. OpenTTD resolves a bare save
+        name against its own directory layout rather than the working directory,
+        and that layout differs between platforms -- so the file is searched for
+        rather than assumed.
+
+        And ``rcon save`` answers "Map successfully saved" *before* the bytes are
+        on disk. Taking the reply at its word yields a zero-byte file, which then
+        moves into place as a checkpoint that silently fails to load: OpenTTD
+        falls back to generating a fresh map, and the episode resumes into a world
+        that has nothing to do with the one it left. So wait for the size to
+        become non-zero and then stop changing.
+        """
+        stem = name[:-4] if name.endswith(".sav") else name
+        deadline = time.monotonic() + timeout
+        previous = -1
+        while time.monotonic() < deadline:
+            candidates = sorted(
+                self.work_dir.rglob(f"{stem}.sav"), key=lambda path: path.stat().st_mtime
+            )
+            if candidates:
+                size = candidates[-1].stat().st_size
+                if size > 0 and size == previous:
+                    return candidates[-1]
+                previous = size
+            time.sleep(0.2)
+        return None
 
     def stop(self, *, timeout: float = 15.0) -> None:
         """Terminate the server, escalating to SIGKILL if it will not exit."""

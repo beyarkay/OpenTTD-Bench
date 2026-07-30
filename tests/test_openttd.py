@@ -10,6 +10,7 @@ compiles.
 from __future__ import annotations
 
 import os
+from dataclasses import replace
 from pathlib import Path
 
 import pytest
@@ -327,7 +328,6 @@ class _LiveScenario:
     goal = "Build a profitable freight route."
     family = "startup"
     version = "1.0.0"
-    environment = "openttd"
     seeds = (7,)
     params = {
         "turns": 2,
@@ -339,3 +339,138 @@ class _LiveScenario:
         "openttd_map_size_y": 6,
         "competitors": 0,
     }
+
+
+@pytest.mark.skipif(
+    not LIVE,
+    reason="set OPENTTD_BENCH_LIVE=1 with an OpenTTD binary (scripts/fetch_openttd.sh)",
+)
+class TestLiveSavegame:
+    """OpenTTD's own savegames carry an episode across a process boundary.
+
+    This is the measurement the resume feature rests on. The harness used to claim
+    savegames could not be used because they "are not portable" -- asserted, never
+    tested, and wrong. If this test ever fails, resume is unsound and the
+    checkpoint code should come out again rather than be patched until it passes.
+    """
+
+    def test_save_and_reload_restores_the_world(self, tmp_path):
+        first = OpenTTDEnvironment(
+            allow_preview=True, work_dir=str(tmp_path / "first"), admin_port=3987
+        )
+        try:
+            first.reset(_LiveScenario(), 7)
+            first.apply({"action": "TakeLoan", "amount": 50_000})
+            first.advance()
+            before = first.observe()
+            checkpoint = first.checkpoint_state()
+            savegame = first.save_to(tmp_path / "checkpoint.sav")
+            assert savegame.exists() and savegame.stat().st_size > 0
+        finally:
+            first.close()
+
+        second = OpenTTDEnvironment(
+            allow_preview=True,
+            work_dir=str(tmp_path / "second"),
+            admin_port=3988,
+            load_savegame=str(savegame),
+        )
+        try:
+            after = second.reset(_LiveScenario(), 7)
+            second.restore_turn(checkpoint)
+
+            # The world came back: same date, same money, same map.
+            assert after["date"] == before["date"]
+            assert after["cash"] == before["cash"]
+            assert after["loan"] == before["loan"]
+            assert after["map"]["width"] == before["map"]["width"]
+            # And the turn position, which the savegame does not carry.
+            assert second.turn_index == int(checkpoint["turn"])
+        finally:
+            second.close()
+
+    def test_the_runner_checkpoints_and_resumes_a_real_episode(self, tmp_path):
+        """The whole feature, end to end, against the real game.
+
+        The tests above prove save and reload work at the environment level. This
+        one proves the runner writes a checkpoint that a *second runner in a
+        second process view* can pick up and finish -- which is the only form of
+        the claim that matters to someone whose run died overnight.
+        """
+        from benchmark.benchmark_runner.config import RunConfig
+        from benchmark.benchmark_runner.runner import BenchmarkRunner
+        from benchmark.scenarios import load_scenario
+
+        config = RunConfig.load("configs/ci-openttd.json")
+        config = replace(
+            config,
+            output_dir=str(tmp_path / "results"),
+            resume=True,
+            environment_options={
+                **config.environment_options,
+                "work_dir": str(tmp_path / "game"),
+                "admin_port": 3991,
+            },
+        )
+        scenario = load_scenario("startup_classic")
+
+        runner = BenchmarkRunner(config)
+        paths = runner.artifacts.episode_paths(scenario.scenario_id, 7)
+        original = runner._run_turn
+
+        def stop_after_first(**kwargs):
+            if kwargs["turn_number"] > 1:
+                raise RuntimeError("simulated interruption")
+            return original(**kwargs)
+
+        runner._run_turn = stop_after_first
+        with pytest.raises(RuntimeError):
+            runner.run_episode(scenario, 7)
+        runner.close()
+
+        assert paths.savegame_file.exists(), "no savegame was checkpointed"
+        assert paths.savegame_file.stat().st_size > 0, "the checkpoint savegame is empty"
+
+        messages: list[str] = []
+        resumed = BenchmarkRunner(config, progress=messages.append)
+        result = resumed.run_episode(scenario, 7)
+        resumed.close()
+
+        assert any("resuming from turn 1" in message for message in messages), messages
+        assert result.episode.turn_count == 2
+        assert not paths.savegame_file.exists(), "a finished episode kept its savegame"
+
+    def test_a_resumed_world_still_accepts_actions(self, tmp_path):
+        """Reloading is only useful if the bridge came back with the world.
+
+        The assertions deliberately pin something only the *saved* world has. An
+        earlier version of this test checked only that actions were accepted,
+        and it passed against a savegame OpenTTD had silently failed to load and
+        replaced with a freshly generated map.
+        """
+        first = OpenTTDEnvironment(
+            allow_preview=True, work_dir=str(tmp_path / "a"), admin_port=3989
+        )
+        try:
+            first.reset(_LiveScenario(), 7)
+            first.apply({"action": "TakeLoan", "amount": 70_000})
+            marker = first.observe()["cash"]
+            savegame = first.save_to(tmp_path / "playable.sav")
+        finally:
+            first.close()
+
+        second = OpenTTDEnvironment(
+            allow_preview=True,
+            work_dir=str(tmp_path / "b"),
+            admin_port=3990,
+            load_savegame=str(savegame),
+        )
+        try:
+            state = second.reset(_LiveScenario(), 7)
+            # A fresh map would not carry the loan taken above.
+            assert state["cash"] == marker, "this is a generated map, not the savegame"
+            outcome = second.apply({"action": "TakeLoan", "amount": 10_000})
+            assert outcome.ok, outcome.reason
+            assert isinstance(second.advance().done, bool)
+        finally:
+            second.close()

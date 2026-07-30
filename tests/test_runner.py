@@ -13,6 +13,7 @@ touching a network. The three acceptance criteria under test are:
 from __future__ import annotations
 
 import json
+from dataclasses import replace
 
 import pytest
 
@@ -87,7 +88,9 @@ def _stub_environment(monkeypatch):
     """Harness tests exercise the runner, not the game."""
     import benchmark.benchmark_runner.runner as runner_module
 
-    monkeypatch.setattr(runner_module, "create_environment", lambda **_: StubEnvironment())
+    monkeypatch.setattr(
+        runner_module, "create_environment", lambda **options: StubEnvironment(**options)
+    )
 
 
 @pytest.fixture
@@ -247,3 +250,127 @@ class TestMultipleSeeds:
     def test_a_single_seed_summary_carries_its_warning(self, run):
         _, summary = run
         assert summary["aggregate"]["overall_composite"]["single_seed_warning"]
+
+
+class TestResume:
+    """An interrupted episode continues from OpenTTD's savegame.
+
+    These use the stub, which stands in for the game's ``save``/``-g`` pair. The
+    real thing is covered by the live test in ``test_openttd.py``; what is under
+    test here is the runner's half of the contract -- what it writes, what it
+    refuses to continue from, and where it picks up.
+    """
+
+    def _interrupted(self, tmp_path, *, at_turn: int = 2, turns: int = 4):
+        """Run an episode and stop it partway, leaving a checkpoint behind."""
+        config = make_config(tmp_path, turns=turns)
+        runner = BenchmarkRunner(config)
+        paths = runner.artifacts.episode_paths("startup_classic", 0)
+
+        stop = RuntimeError("interrupted")
+        original = runner._run_turn
+
+        def failing(**kwargs):
+            if kwargs["turn_number"] > at_turn:
+                raise stop
+            return original(**kwargs)
+
+        runner._run_turn = failing
+        with pytest.raises(RuntimeError):
+            runner.run_episode(load_scenario("startup_classic"), 0)
+        runner.close()
+        return config, paths
+
+    def test_an_interrupted_episode_leaves_a_savegame_and_a_position(self, tmp_path):
+        _, paths = self._interrupted(tmp_path)
+        assert paths.savegame_file.exists(), "no savegame was written"
+        assert paths.checkpoint_file.exists(), "no checkpoint position was written"
+        assert read_json(paths.checkpoint_file)["turn"] == 2
+
+    def test_resuming_continues_from_the_checkpoint_rather_than_the_start(self, tmp_path):
+        config, paths = self._interrupted(tmp_path)
+        messages = []
+        runner = BenchmarkRunner(config, progress=messages.append)
+        result = runner.run_episode(load_scenario("startup_classic"), 0)
+        runner.close()
+
+        assert any("resuming from turn 2" in message for message in messages), messages
+        # The episode is whole: the turns before the interruption are carried
+        # forward rather than replayed, and the ones after it are played.
+        assert result.episode.turn_count == 4
+        assert [turn.turn for turn in result.episode.turns] == [1, 2, 3, 4]
+
+    def test_a_finished_episode_clears_its_checkpoint(self, tmp_path):
+        config, paths = self._interrupted(tmp_path)
+        runner = BenchmarkRunner(config)
+        runner.run_episode(load_scenario("startup_classic"), 0)
+        runner.close()
+        assert not paths.checkpoint_file.exists()
+        assert not paths.savegame_file.exists(), "a finished episode kept its savegame"
+
+    def test_a_checkpoint_without_its_savegame_is_not_resumed(self, tmp_path):
+        """The pair is written savegame-first, so JSON alone means a torn write."""
+        config, paths = self._interrupted(tmp_path)
+        paths.savegame_file.unlink()
+        messages = []
+        runner = BenchmarkRunner(config, progress=messages.append)
+        result = runner.run_episode(load_scenario("startup_classic"), 0)
+        runner.close()
+        assert not any("resuming" in message for message in messages)
+        assert result.episode.turn_count == 4
+
+    def test_a_changed_scenario_discards_the_checkpoint(self, tmp_path):
+        """Resuming into a different world would blend two experiments."""
+        config, paths = self._interrupted(tmp_path)
+        checkpoint = read_json(paths.checkpoint_file)
+        checkpoint["scenario_digest"] = "something-else"
+        write_json(paths.checkpoint_file, checkpoint, indent=None)
+
+        messages = []
+        runner = BenchmarkRunner(config, progress=messages.append)
+        runner.run_episode(load_scenario("startup_classic"), 0)
+        runner.close()
+        assert any("scenario's parameters changed" in m for m in messages), messages
+
+    def test_a_changed_agent_config_discards_the_checkpoint(self, tmp_path):
+        config, paths = self._interrupted(tmp_path)
+        checkpoint = read_json(paths.checkpoint_file)
+        checkpoint["agent_config_digest"] = "different-agent"
+        write_json(paths.checkpoint_file, checkpoint, indent=None)
+
+        messages = []
+        runner = BenchmarkRunner(config, progress=messages.append)
+        runner.run_episode(load_scenario("startup_classic"), 0)
+        runner.close()
+        assert any("agent configuration changed" in m for m in messages), messages
+
+    def test_a_changed_openttd_version_discards_the_checkpoint(self, tmp_path):
+        """A savegame from another build may load and still play differently."""
+        config, paths = self._interrupted(tmp_path)
+        checkpoint = read_json(paths.checkpoint_file)
+        checkpoint["openttd_version"] = "13.0"
+        write_json(paths.checkpoint_file, checkpoint, indent=None)
+
+        messages = []
+        runner = BenchmarkRunner(config, progress=messages.append)
+        runner.run_episode(load_scenario("startup_classic"), 0)
+        runner.close()
+        assert any("OpenTTD version changed" in m for m in messages), messages
+
+    def test_the_feedback_block_survives_the_seam(self, tmp_path):
+        """That block belongs to the *next* prompt. Dropping it would send a
+        different prompt than an uninterrupted run sends, and a model given a
+        different prompt may act differently."""
+        _, paths = self._interrupted(tmp_path)
+        checkpoint = read_json(paths.checkpoint_file)
+        assert checkpoint["feedback"] is not None
+        assert checkpoint["feedback"]["action_results"]
+
+    def test_rerun_completed_ignores_checkpoints_entirely(self, tmp_path):
+        config, paths = self._interrupted(tmp_path)
+        fresh = replace(config, resume=False)
+        messages = []
+        runner = BenchmarkRunner(fresh, progress=messages.append)
+        runner.run_episode(load_scenario("startup_classic"), 0)
+        runner.close()
+        assert not any("resuming" in message for message in messages)

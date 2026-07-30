@@ -21,6 +21,8 @@ Directory layout::
       report.html                       static human-readable report
       episodes/<scenario_id>/seed-<n>/
         episode.json                    per-episode result and metrics
+        checkpoint.json                 turn position (deleted on completion)
+        checkpoint.sav                  OpenTTD's own savegame at that turn
         replay.jsonl                    append-only action log
         turns/turn-0001/…               the six artefacts above
 
@@ -28,6 +30,10 @@ Writes go through the atomic helpers in :mod:`benchmark.core.jsonio`, so any fil
 that exists on disk is complete. That is what lets ``episode.json``'s presence
 mean "this episode finished", which is how a multi-seed run picks up after a
 crash without re-playing the seeds it already has.
+
+The checkpoint pair is written together and read together, and the JSON is
+written *after* the savegame, so a half-written pair is detectable: JSON without
+a savegame is discarded rather than resumed from.
 """
 
 from __future__ import annotations
@@ -49,6 +55,14 @@ class EpisodePaths:
     @property
     def episode_file(self) -> Path:
         return self.root / "episode.json"
+
+    @property
+    def checkpoint_file(self) -> Path:
+        return self.root / "checkpoint.json"
+
+    @property
+    def savegame_file(self) -> Path:
+        return self.root / "checkpoint.sav"
 
     @property
     def replay_file(self) -> Path:
@@ -192,5 +206,56 @@ class RunArtifacts:
                 removed += 1
         return removed
 
+    def truncate_replay(self, paths: EpisodePaths, turns: int) -> None:
+        """Drop replay records for turns beyond ``turns``.
+
+        Those turns did run, but the world they produced was never checkpointed,
+        so on resume they are re-played. Leaving their records in would make the
+        replay log describe two attempts at the same turn as if they were one
+        episode.
+        """
+        records = self.read_replay(paths)
+        kept = [record for record in records if int(record.get("turn", 0)) <= turns]
+        if len(kept) == len(records):
+            return
+        if paths.replay_file.exists():
+            paths.replay_file.unlink()
+        for record in kept:
+            append_jsonl(paths.replay_file, record)
+
+    # -- checkpointing -----------------------------------------------------
+
+    def write_checkpoint(self, paths: EpisodePaths, checkpoint: dict[str, Any]) -> Path:
+        """Record the turn position for an already-written savegame.
+
+        Written last, so the pair is only ever readable when both halves exist.
+        """
+        return write_json(paths.checkpoint_file, checkpoint, indent=None)
+
+    def read_checkpoint(self, paths: EpisodePaths) -> dict[str, Any] | None:
+        """The checkpoint, if a complete and readable one exists.
+
+        A checkpoint without its savegame is not a checkpoint -- the JSON alone
+        describes a turn position in a world that no longer exists anywhere. Both
+        that case and an unreadable file mean the episode starts over, which is
+        correct: resuming from something we cannot fully reconstruct would blend
+        two different episodes into one recorded result.
+        """
+        if not (paths.checkpoint_file.exists() and paths.savegame_file.exists()):
+            return None
+        try:
+            return read_json(paths.checkpoint_file)
+        except Exception:
+            return None
+
+    def clear_checkpoint(self, paths: EpisodePaths) -> None:
+        for path in (paths.checkpoint_file, paths.savegame_file):
+            if path.exists():
+                path.unlink()
+
     def write_episode(self, paths: EpisodePaths, episode: dict[str, Any]) -> Path:
-        return write_json(paths.episode_file, episode)
+        path = write_json(paths.episode_file, episode)
+        # A finished episode has nothing to resume into, and leaving a savegame
+        # per episode behind would quietly grow a results directory by megabytes.
+        self.clear_checkpoint(paths)
+        return path

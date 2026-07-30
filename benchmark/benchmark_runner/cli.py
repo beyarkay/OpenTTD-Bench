@@ -47,7 +47,7 @@ def build_parser() -> argparse.ArgumentParser:
     run.add_argument("--max-output-tokens", type=int)
     run.add_argument("--output-dir", help="where results are written")
     run.add_argument(
-        "--rerun-completed",
+        "--no-resume",
         action="store_true",
         help="replay episodes that already have results, instead of skipping them",
     )
@@ -179,8 +179,8 @@ def _config_from_args(args: argparse.Namespace) -> RunConfig:
         base["seeds"] = args.seeds
     if args.turns:
         base["max_turns"] = args.turns
-    if args.rerun_completed:
-        base["skip_completed_episodes"] = False
+    if args.no_resume:
+        base["resume"] = False
     if args.fail_fast:
         base["fail_fast"] = True
 
