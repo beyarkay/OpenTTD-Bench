@@ -131,6 +131,22 @@ class TestConfiguration:
         text = (tmp_path / "work" / "openttd.cfg").read_text(encoding="utf-8")
         assert "ai_in_multiplayer = true" in text
 
+    def test_a_macos_app_bundle_is_discovered(self, tmp_path, monkeypatch):
+        """The macOS release ships an application bundle, so the executable sits
+        several directories inside it. Searching only the Linux layout reports
+        "no OpenTTD binary" on a Mac that has just downloaded one."""
+        import benchmark.env.openttd.process as process
+
+        cache = tmp_path / ".cache" / "openttd" / "openttd-14.1-macos-universal"
+        binary = cache / "OpenTTD.app" / "Contents" / "MacOS" / "openttd"
+        binary.parent.mkdir(parents=True)
+        binary.write_text("#!/bin/sh\n", encoding="utf-8")
+        binary.chmod(0o755)
+
+        monkeypatch.setattr(process, "__file__", str(tmp_path / "b" / "e" / "o" / "process.py"))
+        monkeypatch.delenv("OPENTTD_BINARY", raising=False)
+        assert process.discover_binary() == str(binary)
+
     def test_a_missing_binary_says_what_to_run(self, tmp_path):
         server = OpenTTDServer(ServerConfig(binary="/nonexistent", work_dir=tmp_path))
         with pytest.raises(OpenTTDLaunchError, match="fetch_openttd"):

@@ -389,7 +389,14 @@ def discover_binary(explicit: str | None = None) -> str | None:
     repo_root = Path(__file__).resolve().parents[3]
     cache = repo_root / ".cache" / "openttd"
     if cache.is_dir():
+        # Linux releases put the binary at the top of the archive; the macOS
+        # release ships an application bundle, so the executable is buried inside
+        # it. Searching only the first layout finds nothing on a Mac and reports
+        # it as "no OpenTTD binary" even though one was just downloaded.
         candidates.extend(str(path) for path in sorted(cache.glob("*/openttd")))
+        candidates.extend(
+            str(path) for path in sorted(cache.glob("*/*.app/Contents/MacOS/openttd"))
+        )
 
     found = shutil.which("openttd")
     if found:

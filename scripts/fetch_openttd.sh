@@ -11,40 +11,62 @@ OPENTTD_VERSION="${OPENTTD_VERSION:-14.1}"
 OPENGFX_VERSION="${OPENGFX_VERSION:-7.1}"
 CACHE_DIR="${CACHE_DIR:-$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)/.cache/openttd}"
 
-case "$(uname -m)" in
-  x86_64|amd64) ARCH="amd64" ;;
-  aarch64|arm64) ARCH="arm64" ;;
-  *) echo "unsupported architecture: $(uname -m)" >&2; exit 1 ;;
+# OpenTTD publishes one universal macOS build and per-architecture Linux builds,
+# so the platform decides both the file name and where the binary ends up inside
+# it. Getting this wrong downloads a Linux ELF onto a Mac, which fails later and
+# confusingly.
+case "$(uname -s)" in
+  Darwin)
+    PLATFORM="macos-universal"
+    ARCHIVE="openttd-${OPENTTD_VERSION}-macos-universal.zip"
+    TARGET="${CACHE_DIR}/openttd-${OPENTTD_VERSION}-macos-universal"
+    BINARY_REL="OpenTTD.app/Contents/MacOS/openttd"
+    BASESET_REL="OpenTTD.app/Contents/Resources/baseset"
+    ;;
+  Linux)
+    case "$(uname -m)" in
+      x86_64|amd64) ARCH="amd64" ;;
+      aarch64|arm64) ARCH="arm64" ;;
+      *) echo "unsupported architecture: $(uname -m)" >&2; exit 1 ;;
+    esac
+    PLATFORM="linux-generic-${ARCH}"
+    ARCHIVE="openttd-${OPENTTD_VERSION}-${PLATFORM}.tar.xz"
+    TARGET="${CACHE_DIR}/openttd-${OPENTTD_VERSION}-${PLATFORM}"
+    BINARY_REL="openttd"
+    BASESET_REL="baseset"
+    ;;
+  *) echo "unsupported platform: $(uname -s)" >&2; exit 1 ;;
 esac
-
-TARBALL="openttd-${OPENTTD_VERSION}-linux-generic-${ARCH}.tar.xz"
-TARGET="${CACHE_DIR}/openttd-${OPENTTD_VERSION}-linux-generic-${ARCH}"
 
 mkdir -p "${CACHE_DIR}"
 
-if [[ -x "${TARGET}/openttd" ]]; then
+if [[ -x "${TARGET}/${BINARY_REL}" ]]; then
   echo "OpenTTD ${OPENTTD_VERSION} already present at ${TARGET}"
 else
-  echo "Downloading OpenTTD ${OPENTTD_VERSION} (${ARCH})..."
-  curl -fsSL -o "${CACHE_DIR}/${TARBALL}" \
-    "https://cdn.openttd.org/openttd-releases/${OPENTTD_VERSION}/${TARBALL}"
-  tar -xJf "${CACHE_DIR}/${TARBALL}" -C "${CACHE_DIR}"
-  rm -f "${CACHE_DIR}/${TARBALL}"
+  echo "Downloading OpenTTD ${OPENTTD_VERSION} (${PLATFORM})..."
+  curl -fsSL -o "${CACHE_DIR}/${ARCHIVE}" \
+    "https://cdn.openttd.org/openttd-releases/${OPENTTD_VERSION}/${ARCHIVE}"
+  mkdir -p "${TARGET}"
+  case "${ARCHIVE}" in
+    *.zip)   unzip -oq "${CACHE_DIR}/${ARCHIVE}" -d "${TARGET}" ;;
+    *.tar.xz) tar -xJf "${CACHE_DIR}/${ARCHIVE}" -C "${CACHE_DIR}" ;;
+  esac
+  rm -f "${CACHE_DIR}/${ARCHIVE}"
 fi
 
 # A graphics set is required even for a dedicated server: without one OpenTTD
 # exits with "Failed to find a graphics set" before it ever opens a port.
-if [[ ! -d "${TARGET}/baseset/opengfx-${OPENGFX_VERSION}" ]]; then
+if [[ ! -d "${TARGET}/${BASESET_REL}/opengfx-${OPENGFX_VERSION}" ]]; then
   echo "Downloading OpenGFX ${OPENGFX_VERSION}..."
   curl -fsSL -o "${CACHE_DIR}/opengfx.zip" \
     "https://cdn.openttd.org/opengfx-releases/${OPENGFX_VERSION}/opengfx-${OPENGFX_VERSION}-all.zip"
-  ( cd "${TARGET}/baseset" \
+  ( cd "${TARGET}/${BASESET_REL}" \
     && unzip -oq "${CACHE_DIR}/opengfx.zip" \
     && tar -xf "opengfx-${OPENGFX_VERSION}.tar" )
   rm -f "${CACHE_DIR}/opengfx.zip"
 fi
 
 echo
-echo "OpenTTD binary: ${TARGET}/openttd"
+echo "OpenTTD binary: ${TARGET}/${BINARY_REL}"
 echo "Export it for the benchmark with:"
-echo "  export OPENTTD_BINARY=${TARGET}/openttd"
+echo "  export OPENTTD_BINARY=${TARGET}/${BINARY_REL}"
