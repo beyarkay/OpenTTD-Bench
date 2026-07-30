@@ -177,6 +177,12 @@ them run the benchmark for real rather than only importing it:
 | `live-llm` | Three turns against a real Anthropic model, asserting tokens were spent and replies parsed. Skipped automatically without an `ANTHROPIC_API_KEY` secret, so it never blocks outside contributors |
 | `docs` | Generated reference tables are current, schemas are valid, internal links resolve |
 
+The provider HTTP path — response parsing, usage and cost, refusals, retries, and
+a whole episode driven over HTTP — is covered by `tests/test_provider_http.py`
+against a local stand-in server, so it runs without credentials. What that cannot
+prove, and what a real key adds, is set out in
+[providers.md](benchmark/docs/providers.md).
+
 `scripts/check_run.py` is the shared assertion: it checks a finished run against
 the guarantees the benchmark makes — six artefacts per turn, every rejection
 explained, replay records aligned with turns, no aggregate without its sample

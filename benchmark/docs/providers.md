@@ -109,6 +109,40 @@ per-token billing, so reporting a fabricated dollar figure would be worse than
 reporting none. The cost leaderboard omits such models *with a note*; the
 fixed-token-budget leaderboard is the axis on which they can be compared.
 
+## What is verified, and what a real key would add
+
+The provider path is tested in three layers, and it is worth being precise about
+where each one stops.
+
+| Layer | Covers | Where |
+|---|---|---|
+| Request construction | The exact body for each model family: system lifted out, effort mapping, sampling parameters present or absent | `tests/test_providers.py` |
+| HTTP round trip | Response parsing, thinking blocks, usage and cached tokens, cost, refusals, 429/500 retries, non-retryable 400, malformed bodies, and a whole episode driven over HTTP | `tests/test_provider_http.py`, against a local stand-in server |
+| Real provider | Everything below | needs a key |
+
+The stand-in server is a real socket serving real response shapes, so the bytes
+the benchmark puts on the wire are under test. Four things it cannot settle,
+because they are facts about the vendor rather than about this code:
+
+1. **That the API accepts our request body.** The highest-risk unknown. If
+   `thinking: {type: "adaptive"}` alongside `output_config.effort` is not the
+   accepted combination for a given model, every request returns 400 and the run
+   fails immediately — loudly, at least, because a 400 is deliberately not
+   retried.
+2. **Whether a real model complies with the response format often enough.** The
+   heuristic baseline proves the prompt is *complete*; it says nothing about
+   whether a model returns parseable JSON. `decision_quality.parse_failure_rate`
+   is the metric to read, and a high value means the prompt or the schema needs
+   work, not that the model is bad.
+3. **Rate limits and latency over a long episode.** 96 turns is 96 sequential
+   requests; retry behaviour under a real 429 budget is only observable live.
+4. **That the price table matches actual billing.** Costs are computed locally
+   from `pricing.py`, so a stale price is a silently wrong cost column.
+
+The `live-llm` CI job exists to settle 1 and 2 as cheaply as possible: three turns
+against one scenario, asserting tokens were spent and at least one reply parsed.
+It skips itself when no key is configured.
+
 ## Adding a provider
 
 One file in `benchmark/providers/`, one line in `_FACTORIES`. Subclass `Provider`,
