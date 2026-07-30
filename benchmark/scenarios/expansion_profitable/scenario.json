@@ -1,6 +1,5 @@
 {
   "description": "Three sound, connected, staffed routes and healthy cash. Nothing needs fixing, so the only way to score is compounding expansion. Tests whether an agent given a working business grows it or fiddles with it.",
-  "environment": "sim",
   "family": "expansion",
   "goal": "Maximise long-term growth from a profitable starting position.",
   "notes": "",

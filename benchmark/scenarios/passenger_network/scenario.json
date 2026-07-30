@@ -1,6 +1,5 @@
 {
   "description": "Many towns, few industries. Passenger and mail traffic is the only meaningful revenue, and town growth compounds with service quality.",
-  "environment": "sim",
   "family": "network",
   "goal": "Maximise the number of passengers moved.",
   "notes": "",

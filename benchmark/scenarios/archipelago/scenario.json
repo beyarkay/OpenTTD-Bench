@@ -1,6 +1,5 @@
 {
   "description": "Nearly half the map is water. Bridges, docks and ships are the only way to link most sources, and land routes fragment into disconnected components.",
-  "environment": "sim",
   "family": "terrain",
   "goal": "Connect an island map profitably.",
   "notes": "",

@@ -1,6 +1,5 @@
 {
   "description": "Two moderately skilled rival companies claim catchments and take a share of shared cargo. Tests whether the agent contests valuable sources or cedes them.",
-  "environment": "sim",
   "family": "competition",
   "goal": "Grow faster than your two competitors.",
   "notes": "",

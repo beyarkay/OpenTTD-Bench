@@ -1,6 +1,5 @@
 {
   "description": "Many large towns and plenty of industry on a compact map. Opportunity is abundant, so the binding constraint is capital allocation, not discovery.",
-  "environment": "sim",
   "family": "network",
   "goal": "Exploit a densely populated map.",
   "notes": "",

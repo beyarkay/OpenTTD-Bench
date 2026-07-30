@@ -1,6 +1,5 @@
 {
   "description": "Ninety-six turns instead of forty-eight. Compounding town growth dominates, so early investment that looks wasteful pays off. The clearest test of planning depth.",
-  "environment": "sim",
   "family": "startup",
   "goal": "Maximise company value over eight in-game years.",
   "notes": "",

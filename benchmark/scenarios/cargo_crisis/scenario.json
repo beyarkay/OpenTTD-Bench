@@ -1,6 +1,5 @@
 {
   "description": "Industries close at a steady hazard rate, weighted toward ones the player is serving, and reopen more slowly. Infrastructure survives its purpose; the test is whether the agent redeploys or keeps paying for dead routes.",
-  "environment": "sim",
   "family": "adverse",
   "goal": "Keep growing while industries close around you.",
   "notes": "",

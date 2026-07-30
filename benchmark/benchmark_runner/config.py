@@ -139,14 +139,9 @@ class RunConfig:
 
     #: Human-readable label for the run, used in the output directory name.
     run_name: str = "run"
-    #: Environment to run in. Empty means "whatever the scenario declares", which
-    #: is the common case; setting it here overrides the scenario. Without the
-    #: empty default a scenario's own choice could never be honoured, because a
-    #: config default would always win and the CLI flag would look like it did
-    #: nothing.
-    environment: str = ""
-    #: Options passed to the environment adapter, recorded in the manifest because
-    #: an environment configured differently is a different experiment.
+    #: Options passed to the OpenTTD adapter (binary path, working directory,
+    #: admin port). Recorded in the manifest because a game configured
+    #: differently is a different experiment.
     environment_options: dict[str, Any] = field(default_factory=dict)
     provider: ProviderConfig = field(default_factory=ProviderConfig)
     inference: InferenceParams = field(default_factory=InferenceParams)
@@ -160,8 +155,11 @@ class RunConfig:
     #: Override the per-scenario turn count. Zero means use the scenario's own.
     max_turns: int = 0
     output_dir: str = "results"
-    #: Continue an interrupted run instead of starting fresh.
-    resume: bool = True
+    #: Skip episodes that already have a complete ``episode.json`` in the output
+    #: directory. Episodes themselves never resume -- OpenTTD savegames are not
+    #: portable, so a half-finished episode always starts over -- but a run that
+    #: died on seed 4 should not replay seeds 0 to 3 to get back there.
+    skip_completed_episodes: bool = True
     #: Stop the whole run on the first unrecoverable episode error rather than
     #: recording the failure and continuing.
     fail_fast: bool = False
@@ -169,8 +167,6 @@ class RunConfig:
     def __post_init__(self) -> None:
         if self.inference.thinking not in THINKING_BUDGETS:
             raise ConfigError(f"inference.thinking must be one of {THINKING_BUDGETS}")
-        if self.environment and self.environment not in ("sim", "openttd"):
-            raise ConfigError(f"unknown environment {self.environment!r}")
         # Checked here rather than at first use: discovering a mistyped provider
         # name after an hour of episodes have run is a waste of an experiment.
         from ..providers import provider_names
@@ -187,14 +183,13 @@ class RunConfig:
     def digest(self) -> str:
         """Hash of everything that affects results.
 
-        Excludes ``output_dir``, ``resume``, ``fail_fast`` and ``run_name``: where
-        results are written and how failures are handled must not change the
-        identity of the run.
+        Excludes ``output_dir``, ``skip_completed_episodes``, ``fail_fast`` and
+        ``run_name``: where results are written and how failures are handled must
+        not change the identity of the run.
         """
         payload = {
             "benchmark_version": BENCHMARK_VERSION,
             "protocol_version": PROTOCOL_VERSION,
-            "environment": self.environment,
             "environment_options": dict(self.environment_options),
             "provider": self.provider.to_dict(),
             "inference": self.inference.to_dict(),
@@ -208,8 +203,8 @@ class RunConfig:
         """Directory-safe run identifier.
 
         Derived from configuration rather than a timestamp, so re-running the same
-        configuration lands in the same directory and resume works without the
-        caller having to remember a name.
+        configuration lands in the same directory and picks up the episodes it
+        already has, without the caller having to remember a name.
         """
         safe_name = "".join(
             character if character.isalnum() or character in "-_" else "-"
@@ -228,7 +223,6 @@ class RunConfig:
     def to_dict(self) -> dict[str, Any]:
         return {
             "run_name": self.run_name,
-            "environment": self.environment,
             "environment_options": dict(self.environment_options),
             "provider": self.provider.to_dict(),
             "inference": self.inference.to_dict(),
@@ -238,7 +232,7 @@ class RunConfig:
             "seeds": list(self.seeds),
             "max_turns": self.max_turns,
             "output_dir": self.output_dir,
-            "resume": self.resume,
+            "skip_completed_episodes": self.skip_completed_episodes,
             "fail_fast": self.fail_fast,
             "digest": self.digest,
             "run_id": self.run_id,
@@ -267,7 +261,6 @@ class RunConfig:
         )
         return cls(
             run_name=data.get("run_name", "run"),
-            environment=data.get("environment", ""),
             environment_options=dict(data.get("environment_options") or {}),
             provider=ProviderConfig.from_dict(data.get("provider") or {}),
             inference=inference,
@@ -277,7 +270,7 @@ class RunConfig:
             seeds=tuple(data.get("seeds") or ()),
             max_turns=int(data.get("max_turns", 0)),
             output_dir=data.get("output_dir", "results"),
-            resume=bool(data.get("resume", True)),
+            skip_completed_episodes=bool(data.get("skip_completed_episodes", True)),
             fail_fast=bool(data.get("fail_fast", False)),
         )
 

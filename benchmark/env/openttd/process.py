@@ -143,9 +143,12 @@ class OpenTTDServer:
                 "starting_year": self.config.start_year,
                 "generation_seed": self.config.seed,
             },
+            # Defaults only. A scenario's world description arrives via
+            # ``extra_settings`` and overrides these; see
+            # :mod:`benchmark.env.openttd.worldgen`. They are pinned rather than
+            # left to the build so that a scenario which says nothing about
+            # industries still gets the same world on every machine.
             "difficulty": {
-                # Fixed so a scenario's difficulty comes from the scenario, not
-                # from whatever the build's defaults happen to be.
                 "industry_density": 4,
                 "number_towns": 2,
                 "max_no_competitors": self.config.ai_opponents,

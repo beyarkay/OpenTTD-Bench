@@ -1,6 +1,5 @@
 {
   "description": "Three highly skilled rivals with fast expansion, strongly biased toward contesting the player's existing catchments. Drives the 'recovery after competitor expansion' metric.",
-  "environment": "sim",
   "family": "competition",
   "goal": "Survive and grow against three aggressive competitors.",
   "notes": "",

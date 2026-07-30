@@ -1,6 +1,5 @@
 {
   "description": "As above, with less cash, a maxed loan and industry closures continuing during the recovery. Survival itself is a meaningful outcome here.",
-  "environment": "sim",
   "family": "recovery",
   "goal": "Avoid bankruptcy and rebuild from near-total collapse.",
   "notes": "",

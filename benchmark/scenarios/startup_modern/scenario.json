@@ -1,6 +1,5 @@
 {
   "description": "A 1990 start, so modern high-capacity engines are available immediately and no technology progression is needed. Isolates route and network quality from timing.",
-  "environment": "sim",
   "family": "startup",
   "goal": "Grow the company as much as possible using the modern vehicle catalogue.",
   "notes": "",

@@ -1,6 +1,5 @@
 {
   "description": "Two scheduled downturns cut industry output sharply, then recovery ramps back. Recessions are scheduled rather than sampled so the comparison across models is controlled rather than a lottery over seeds.",
-  "environment": "sim",
   "family": "adverse",
   "goal": "Grow through two scheduled recessions.",
   "notes": "",

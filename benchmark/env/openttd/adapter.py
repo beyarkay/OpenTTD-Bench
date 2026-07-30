@@ -1,22 +1,13 @@
-"""The real-OpenTTD environment adapter.
+"""The OpenTTD environment adapter: the benchmark's only environment.
 
-**Maturity: preview.** The reference simulator (``sim``) is the environment the
-benchmark's determinism and reproducibility claims are made about. This adapter
-exists so those claims can be checked against the real game, and so the
-architecture's central promise -- that swapping the environment changes nothing
-above :class:`~benchmark.env.base.Environment` -- is demonstrated rather than
-asserted. What is verified today, and what is not, is stated in
-``benchmark/docs/openttd-setup.md`` and summarised here:
-
-*Verified against a real OpenTTD 14.1 build:* headless startup, the admin-port
-handshake and protocol codec, ``rcon``, ``poll``, ping/pong, and the
-configuration required to open the admin listener at all.
-
-*Not yet verified end-to-end:* the GameScript bridge's state extraction and action
-execution. The bridge is written and its protocol is defined, but a full closed
-loop has not been exercised, so this adapter must not be used to produce
-leaderboard results yet. It refuses to run rather than quietly producing numbers
-that look comparable to ``sim`` results but are not.
+**Maturity: preview.** The closed loop -- headless startup, the admin-port
+handshake and codec, the GameScript bridge's state extraction, action execution
+and turn advance -- is exercised against a real OpenTTD 14.1 build, and models
+have played full episodes through it. What is not yet established is the scoring
+side: the scenario set has not been calibrated against real OpenTTD's economy, so
+composite scores from this adapter are not comparable across configurations and
+must not be published as leaderboard results. :meth:`reset` refuses to run
+without ``allow_preview``, so nobody produces such a number by accident.
 
 The design is worth recording because it is the part that is genuinely hard in
 vanilla OpenTTD. Only a **GameScript** can reach the admin port
@@ -35,10 +26,11 @@ from typing import Any
 from ...core.jsonio import dumps
 from ...version import OPENTTD_PINNED_VERSION, PROTOCOL_VERSION
 from ..actions import ACTION_NAMES
-from ..base import ActionOutcome, Environment, EnvironmentError_, TurnReport
+from ..base import ActionOutcome, EnvironmentError_, TurnReport
 from .admin_client import AdminClient
 from .admin_protocol import UpdateFrequency, UpdateType
 from .process import OpenTTDServer, ServerConfig, discover_binary
+from .worldgen import generator_settings, map_exponents, unsupported_params
 from .vocabulary import (
     MODE_TO_VEHICLE_KIND,
     TERRAIN_CODE_TO_NAME,
@@ -58,7 +50,7 @@ BRIDGE_ACTIONS: frozenset[str] = frozenset(ACTION_NAMES)
 TERRAIN_PAGE_ROWS = 24
 
 
-class OpenTTDEnvironment(Environment):
+class OpenTTDEnvironment:
     """Drives a headless OpenTTD server through the admin port."""
 
     name = "openttd"
@@ -72,11 +64,6 @@ class OpenTTDEnvironment(Environment):
     #: BuildBridge to cross it" -- which is better feedback than a pre-check
     #: could synthesise, and it is the authority on its own rules besides.
     validates_actions: bool = True
-
-    #: OpenTTD savegames are not portable across builds, so a checkpoint could not
-    #: honestly promise a resumable episode. The runner skips checkpointing rather
-    #: than failing the run.
-    supports_checkpointing: bool = False
 
     def __init__(self, **options: Any) -> None:
         self.options = options
@@ -97,6 +84,9 @@ class OpenTTDEnvironment(Environment):
         self._events: list[dict[str, Any]] = []
         self._done = False
         self._termination_reason = ""
+        #: Scenario parameters OpenTTD cannot honour, surfaced in ``version_info``
+        #: so a run records what it was asked for but did not get.
+        self._unsupported_params: list[str] = []
 
     # ==================================================================
     # Lifecycle
@@ -134,14 +124,17 @@ class OpenTTDEnvironment(Environment):
             self.options.get("work_dir")
             or f"/tmp/openttd-bench/{getattr(scenario, 'scenario_id', 'run')}-{seed}"
         )
+        map_x, map_y = map_exponents(params)
+        self._unsupported_params = unsupported_params(params)
         config = ServerConfig(
             binary=binary,
             work_dir=work_dir,
             seed=seed,
             start_year=int(params.get("start_year", 1950)),
-            map_size_x=int(params.get("openttd_map_size_x", 8)),
-            map_size_y=int(params.get("openttd_map_size_y", 8)),
+            map_size_x=map_x,
+            map_size_y=map_y,
             ai_opponents=int(params.get("competitors", 0)),
+            extra_settings=generator_settings(params),
             admin_password=str(self.options.get("admin_password", "openttd-bench")),
             admin_port=int(self.options.get("admin_port", 3977)),
             gamescript_source=Path(__file__).resolve().parents[2]
@@ -243,6 +236,7 @@ class OpenTTDEnvironment(Environment):
             "openttd_reported_revision": revision or "unknown",
             "protocol_version": PROTOCOL_VERSION,
             "maturity": "preview",
+            "unhonoured_scenario_params": ",".join(self._unsupported_params),
         }
 
     # ==================================================================
@@ -546,25 +540,6 @@ class OpenTTDEnvironment(Environment):
     def _total_turns(self) -> int:
         params = getattr(self._scenario, "params", {}) or {}
         return int(params.get("turns", 60))
-
-    # -- snapshot ----------------------------------------------------------
-
-    def snapshot(self) -> dict[str, Any]:
-        """Checkpoint via OpenTTD's own savegame.
-
-        Not implemented: a faithful checkpoint has to include the savegame, and a
-        savegame is not portable across builds -- which is the same reason this
-        environment cannot carry the benchmark's bit-for-bit reproducibility claim.
-        Raising is the honest answer; returning a partial snapshot would let resume
-        silently produce a blend of two episodes.
-        """
-        raise EnvironmentError_(
-            "checkpointing the openttd environment is not implemented; run it without "
-            "resume, or use the 'sim' environment for resumable runs"
-        )
-
-    def restore(self, snapshot: dict[str, Any]) -> None:
-        raise EnvironmentError_("restoring the openttd environment is not implemented")
 
     @property
     def turn_index(self) -> int:

@@ -1,14 +1,15 @@
-"""Vocabulary shared by the observation schema, the action schema and every
-environment adapter.
+"""The wire vocabulary: the identifiers the observation schema, the action schema
+and the OpenTTD adapter all name things by.
 
-These identifiers are part of the wire protocol: changing one is a
-``PROTOCOL_VERSION`` bump, because recorded episodes would no longer parse.
+These are part of the protocol -- changing one is a ``PROTOCOL_VERSION`` bump,
+because recorded episodes would no longer parse. They are *names*, not rules:
+what a cargo pays, what a tile costs to build on and how long a route takes are
+OpenTTD's to decide, and this module deliberately says nothing about any of it.
 """
 
 from __future__ import annotations
 
-#: Cargo identifiers. Deliberately the OpenTTD temperate-climate set, so the
-#: reference simulator and the real OpenTTD adapter speak the same language.
+#: Cargo identifiers: the OpenTTD temperate-climate set.
 CARGO_TYPES: tuple[str, ...] = (
     "PASS",   # passengers
     "MAIL",
@@ -23,44 +24,14 @@ CARGO_TYPES: tuple[str, ...] = (
     "VALU",   # valuables
 )
 
-#: Cargo that only towns produce/accept, never industries.
-TOWN_CARGO: tuple[str, ...] = ("PASS", "MAIL")
-
-#: Transport modes. Each has its own network graph and station kind.
+#: Transport modes. Each has its own network and station kinds.
 TRANSPORT_MODES: tuple[str, ...] = ("RAIL", "ROAD", "AIR", "WATER")
 
-#: Station kinds, one per transport mode.
+#: Station kinds.
 STATION_KINDS: tuple[str, ...] = ("RAIL", "BUS", "TRUCK", "AIRPORT", "DOCK")
-
-#: Which mode serves each station kind.
-STATION_MODE: dict[str, str] = {
-    "RAIL": "RAIL",
-    "BUS": "ROAD",
-    "TRUCK": "ROAD",
-    "AIRPORT": "AIR",
-    "DOCK": "WATER",
-}
 
 #: Vehicle kinds an agent can purchase.
 VEHICLE_KINDS: tuple[str, ...] = ("TRAIN", "BUS", "TRUCK", "AIRCRAFT", "SHIP")
-
-#: Which mode each vehicle kind travels on.
-VEHICLE_MODE: dict[str, str] = {
-    "TRAIN": "RAIL",
-    "BUS": "ROAD",
-    "TRUCK": "ROAD",
-    "AIRCRAFT": "AIR",
-    "SHIP": "WATER",
-}
-
-#: Station kinds each vehicle kind can call at.
-VEHICLE_STATION_KINDS: dict[str, tuple[str, ...]] = {
-    "TRAIN": ("RAIL",),
-    "BUS": ("BUS",),
-    "TRUCK": ("TRUCK",),
-    "AIRCRAFT": ("AIRPORT",),
-    "SHIP": ("DOCK",),
-}
 
 #: Signal types placeable on rail.
 SIGNAL_TYPES: tuple[str, ...] = ("BLOCK", "ENTRY", "EXIT", "COMBO", "PATH", "PATH_ONEWAY")
@@ -85,33 +56,6 @@ DIRECTIONS: tuple[str, ...] = ("N", "E", "S", "W")
 #: override this; it is recorded in the manifest because it changes results.
 DEFAULT_DAYS_PER_TURN = 30
 
-#: Base cargo payment table: (base pay per unit at reference distance,
-#: days after which payment starts decaying, decay steepness).
-#: Shaped after OpenTTD's payment curve without copying its exact constants --
-#: the reference simulator is its own documented economy, not a clone.
-CARGO_PAYMENT: dict[str, tuple[float, int, float]] = {
-    "PASS":  (39.0, 24, 0.0021),
-    "MAIL":  (36.0, 20, 0.0033),
-    "COAL":  (23.0, 60, 0.0009),
-    "OIL":   (34.0, 40, 0.0016),
-    "LVST":  (43.0, 18, 0.0042),
-    "GOOD":  (58.0, 24, 0.0028),
-    "GRAIN": (32.0, 32, 0.0019),
-    "WOOD":  (27.0, 48, 0.0011),
-    "IORE":  (25.0, 56, 0.0010),
-    "STEL":  (41.0, 40, 0.0015),
-    "VALU":  (112.0, 12, 0.0090),
-}
-
-#: Terrain classes a tile can have, and the construction cost multiplier each
-#: applies. Water is only buildable via bridges, docks and (implicitly) aircraft.
-TERRAIN_COST_MULTIPLIER: dict[str, float] = {
-    "WATER": 0.0,
-    "FLAT": 1.0,
-    "ROUGH": 1.4,
-    "HILLY": 2.1,
-    "MOUNTAIN": 3.6,
-}
-
-#: Terrain a land vehicle route may traverse without a bridge or tunnel.
-BUILDABLE_TERRAIN: frozenset[str] = frozenset({"FLAT", "ROUGH", "HILLY", "MOUNTAIN"})
+#: Terrain classes a tile can be reported as. What each costs to build on is
+#: OpenTTD's business; these are only the names the observation uses.
+TERRAIN_CLASSES: tuple[str, ...] = ("WATER", "FLAT", "ROUGH", "HILLY", "MOUNTAIN")

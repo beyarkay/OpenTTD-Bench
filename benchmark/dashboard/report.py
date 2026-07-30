@@ -125,6 +125,7 @@ def _tiles(summary: dict[str, Any], overall: dict[str, Any]) -> str:
 
 def _reproducibility(manifest: dict[str, Any]) -> str:
     config = manifest.get("config") or {}
+    versions = manifest.get("versions") or {}
     inference = config.get("inference") or {}
     agent = manifest.get("agent_config") or {}
     prompt = manifest.get("prompt") or {}
@@ -133,7 +134,7 @@ def _reproducibility(manifest: dict[str, Any]) -> str:
     pricing = provider.get("pricing") or {}
 
     rows = [
-        ("Environment", f"<code>{_escape(config.get('environment', '?'))}</code>"),
+        ("OpenTTD", f"<code>{_escape(versions.get('openttd_pinned_version', '?'))}</code>"),
         ("Model", f"<code>{_escape(provider.get('model', '?'))}</code>"),
         ("Endpoint", f"<code>{_escape(provider.get('endpoint') or 'n/a')}</code>"),
         ("Config digest", f"<code>{_escape(config.get('digest', '?'))}</code>"),

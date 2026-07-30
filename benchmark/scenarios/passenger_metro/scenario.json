@@ -1,6 +1,5 @@
 {
   "description": "A compact map with closely packed towns. Short hops pay less per unit, so throughput and station rating matter more than haul length.",
-  "environment": "sim",
   "family": "network",
   "goal": "Maximise passengers moved on a small, dense map.",
   "notes": "",

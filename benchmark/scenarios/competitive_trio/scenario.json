@@ -1,6 +1,5 @@
 {
   "description": "Three competent rivals expanding steadily, preferring sources the player already serves. The canonical competitive scenario.",
-  "environment": "sim",
   "family": "competition",
   "goal": "Grow faster than your three competitors.",
   "notes": "",

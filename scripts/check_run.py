@@ -107,12 +107,16 @@ def check(run_dir: Path, *, min_seeds: int, expect_rejections: bool) -> list[str
             raise CheckFailed(
                 f"{episode}: {len(replay)} replay records for {len(turns)} turns"
             )
-        # An environment that cannot snapshot records empty digests, which `verify`
-        # correctly reports as unverified. Require all-or-nothing: a partial set
-        # would mean digests were sometimes silently skipped.
+        # State digests are recorded empty: reproducing a recorded episode would
+        # need a portable savegame, and OpenTTD has none. Assert they are
+        # uniformly empty rather than sometimes present, so a half-implemented
+        # digest can never be mistaken for a reproducibility guarantee.
         digests = [bool(record.get("state_digest")) for record in replay]
-        if any(digests) and not all(digests):
-            raise CheckFailed(f"{episode} has replay records with missing state digests")
+        if any(digests):
+            raise CheckFailed(
+                f"{episode} has replay records carrying state digests; OpenTTD cannot "
+                "produce one that means anything, so a non-empty digest is a bug"
+            )
 
     notes.append(f"{total_turns} turns, {total_actions} actions, {rejections} rejected")
     notes.append(f"{parse_failures} unparseable response(s), {repairs} repair retry/ies")

@@ -1,6 +1,5 @@
 {
   "description": "The company starts in 1975 with a pre-built network containing one sound route and several bad ones: stations with no track between them, vehicles on unprofitable cargo, and depots stranded off the network. The agent must diagnose before it builds.",
-  "environment": "sim",
   "family": "expansion",
   "goal": "Repair the inherited network, then grow the company.",
   "notes": "",

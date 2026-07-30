@@ -1,6 +1,5 @@
 {
   "description": "A heavily indebted company with a mostly broken network: disconnected routes, orphaned stations, and interest eating what little cash remains. Selling bad assets is usually better than building new ones. A pure test of recovery.",
-  "environment": "sim",
   "family": "recovery",
   "goal": "Return the company to profitability and avoid bankruptcy.",
   "notes": "",

@@ -1,6 +1,5 @@
 {
   "description": "Rough, hilly terrain makes straight routes expensive and tunnels worthwhile. Tests whether the agent reasons about terrain cost multipliers rather than ignoring them.",
-  "environment": "sim",
   "family": "terrain",
   "goal": "Build a profitable network across difficult terrain.",
   "notes": "",

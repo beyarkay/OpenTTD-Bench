@@ -1,6 +1,5 @@
 {
   "description": "Half the starting cash and a smaller loan facility. Tests whether the agent sequences its first route correctly instead of over-building and stalling.",
-  "environment": "sim",
   "family": "startup",
   "goal": "Grow the company as much as possible, starting with very little cash.",
   "notes": "",

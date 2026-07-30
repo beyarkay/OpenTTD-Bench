@@ -31,7 +31,6 @@ def build_parser() -> argparse.ArgumentParser:
     run.add_argument("--provider", help="provider name, e.g. anthropic")
     run.add_argument("--model", help="model identifier")
     run.add_argument("--run-name", help="label for the run")
-    run.add_argument("--environment", choices=("sim", "openttd"), help="environment adapter")
     run.add_argument("--scenario", action="append", dest="scenarios", help="scenario id (repeatable)")
     run.add_argument("--suite", help="scenario suite: 'all' or a family name")
     run.add_argument("--seed", action="append", type=int, dest="seeds", help="seed (repeatable)")
@@ -47,7 +46,11 @@ def build_parser() -> argparse.ArgumentParser:
     run.add_argument("--top-p", type=float, help="only for models that accept it")
     run.add_argument("--max-output-tokens", type=int)
     run.add_argument("--output-dir", help="where results are written")
-    run.add_argument("--no-resume", action="store_true", help="start fresh, ignoring checkpoints")
+    run.add_argument(
+        "--rerun-completed",
+        action="store_true",
+        help="replay episodes that already have results, instead of skipping them",
+    )
     run.add_argument("--fail-fast", action="store_true", help="stop on the first episode failure")
     run.add_argument("--quiet", action="store_true", help="suppress progress output")
 
@@ -165,7 +168,6 @@ def _config_from_args(args: argparse.Namespace) -> RunConfig:
 
     for key, value in (
         ("run_name", args.run_name),
-        ("environment", args.environment),
         ("suite", args.suite),
         ("output_dir", args.output_dir),
     ):
@@ -177,8 +179,8 @@ def _config_from_args(args: argparse.Namespace) -> RunConfig:
         base["seeds"] = args.seeds
     if args.turns:
         base["max_turns"] = args.turns
-    if args.no_resume:
-        base["resume"] = False
+    if args.rerun_completed:
+        base["skip_completed_episodes"] = False
     if args.fail_fast:
         base["fail_fast"] = True
 

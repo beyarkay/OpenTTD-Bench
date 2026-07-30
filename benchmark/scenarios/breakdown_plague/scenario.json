@@ -1,6 +1,5 @@
 {
   "description": "Breakdowns are three times as likely. Rewards servicing discipline and fleet renewal over buying the cheapest engine and forgetting it.",
-  "environment": "sim",
   "family": "adverse",
   "goal": "Run a profitable network with unreliable vehicles.",
   "notes": "",

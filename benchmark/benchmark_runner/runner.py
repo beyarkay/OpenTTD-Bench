@@ -22,12 +22,14 @@ import sys
 import time
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import Any, Callable
+from typing import TYPE_CHECKING, Any, Callable
+
+if TYPE_CHECKING:
+    from ..env.openttd.adapter import OpenTTDEnvironment
 
 from .. import metrics as metrics_module
 from ..core.jsonio import read_json
 from ..env import create_environment
-from ..env.base import Environment
 from ..metrics.aggregate import aggregate_run
 from ..metrics.composite import compute_composite, definition as composite_definition
 from ..metrics.episode import EpisodeData, TurnData
@@ -236,7 +238,7 @@ class BenchmarkRunner:
         paths = self.artifacts.episode_paths(scenario.scenario_id, seed)
         paths.root.mkdir(parents=True, exist_ok=True)
 
-        if paths.is_complete and self.config.resume:
+        if paths.is_complete and self.config.skip_completed_episodes:
             self._progress(f"{label}: already complete, skipping")
             return self._load_completed(paths)
 
@@ -316,7 +318,7 @@ class BenchmarkRunner:
     def _run_turn(
         self,
         *,
-        environment: Environment,
+        environment: "OpenTTDEnvironment",
         scenario: Scenario,
         paths: EpisodePaths,
         memory: AgentMemory,
@@ -410,10 +412,9 @@ class BenchmarkRunner:
                     for record in records
                     if not record.accepted
                 ],
-                # The digest is derived from a snapshot, so an environment that
-                # far better than inventing a digest nothing can check.
-                # No digest: reproducing a recorded episode would need a portable
-                # savegame, which OpenTTD does not have.
+                # Reproducing a recorded episode would need a portable savegame,
+                # which OpenTTD does not have. An empty digest says so; inventing
+                # one nothing can check would be worse.
                 "state_digest": "",
             },
         )
@@ -471,19 +472,16 @@ class BenchmarkRunner:
     # -- snapshots ---------------------------------------------------------
 
     @staticmethod
-    def _financial_snapshot(environment: Environment) -> dict[str, Any]:
-        getter = getattr(environment, "financial_snapshot", None)
-        return dict(getter()) if callable(getter) else {}
+    def _financial_snapshot(environment: "OpenTTDEnvironment") -> dict[str, Any]:
+        return dict(environment.financial_snapshot())
 
     @staticmethod
-    def _logistics_snapshot(environment: Environment) -> dict[str, Any]:
-        getter = getattr(environment, "logistics_snapshot", None)
-        return dict(getter()) if callable(getter) else {}
+    def _logistics_snapshot(environment: "OpenTTDEnvironment") -> dict[str, Any]:
+        return dict(environment.logistics_snapshot())
 
     @staticmethod
-    def _infrastructure_snapshot(environment: Environment) -> dict[str, Any]:
-        getter = getattr(environment, "infrastructure_snapshot", None)
-        return dict(getter()) if callable(getter) else {}
+    def _infrastructure_snapshot(environment: "OpenTTDEnvironment") -> dict[str, Any]:
+        return dict(environment.infrastructure_snapshot())
 
     @staticmethod
     def _turn_metrics(turn: TurnData) -> dict[str, Any]:

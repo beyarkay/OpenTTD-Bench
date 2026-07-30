@@ -373,9 +373,7 @@ class HeuristicProvider(Provider):
         # The depot needs its own buildable tile, so the two station tiles just
         # claimed are treated as occupied when choosing it.
         map_info = state.get("map", {})
-        occupied = {tuple(station["tile"]) for station in state.get("stations", [])}
-        occupied |= {tuple(depot["tile"]) for depot in state.get("depots", [])}
-        occupied |= {tuple(source), tuple(destination)}
+        occupied = _occupied_tiles(state) | {tuple(source), tuple(destination)}
         depot_tile = _free_tile(
             source,
             occupied,
@@ -399,14 +397,15 @@ class HeuristicProvider(Provider):
         industry, so the longer haul wins. Ties break on identifiers, keeping the
         choice stable for a given observation.
         """
-        occupied = {tuple(station["tile"]) for station in state.get("stations", [])}
-        occupied |= {tuple(depot["tile"]) for depot in state.get("depots", [])}
+        occupied = _occupied_tiles(state)
         map_info = state.get("map", {})
         width = int(map_info.get("width", 64))
         height = int(map_info.get("height", 64))
         terrain = list(map_info.get("terrain") or [])
 
-        industries = [i for i in state.get("industries", []) if i.get("open")]
+        # Every industry OpenTTD reports exists; a closed one is simply absent
+        # from the observation, so there is no flag to filter on.
+        industries = list(state.get("industries", []))
         candidates: list[tuple[float, int, int, list[int], list[int], str]] = []
 
         for producer in industries:
@@ -416,7 +415,8 @@ class HeuristicProvider(Provider):
             # never touched.
             if producer.get("served_by"):
                 continue
-            for cargo, rate in sorted((producer.get("produces") or {}).items()):
+            for cargo, production in sorted((producer.get("produces") or {}).items()):
+                rate = _production_rate(production)
                 if rate <= 0:
                     continue
                 sinks: list[tuple[list[int], int]] = [
@@ -519,6 +519,21 @@ def _distance(a: Sequence[int], b: Sequence[int]) -> int:
     return max(abs(a[0] - b[0]), abs(a[1] - b[1]))
 
 
+def _production_rate(production: Any) -> float:
+    """Units an industry put out last month.
+
+    OpenTTD reports production as a block per cargo -- last month's output, how
+    much of it was transported, how much is waiting -- so the rate has to be read
+    out of it rather than off the cargo key.
+    """
+    if isinstance(production, dict):
+        return float(production.get("last_month", 0) or 0)
+    try:
+        return float(production)
+    except (TypeError, ValueError):
+        return 0.0
+
+
 def _terrain_at(terrain: Sequence[str], x: int, y: int) -> str:
     """Terrain code at a tile, or ``W`` when out of range.
 
@@ -530,6 +545,24 @@ def _terrain_at(terrain: Sequence[str], x: int, y: int) -> str:
         if 0 <= x < len(row):
             return row[x]
     return "W"
+
+
+def _occupied_tiles(state: dict[str, Any]) -> set[tuple[int, int]]:
+    """Tiles nothing new can be built on.
+
+    Industry and town tiles carry buildings, so OpenTTD refuses a station there
+    with ``ERR_AREA_NOT_CLEAR``. The terrain grid does not say so -- it reports
+    the land under the building -- so the baseline has to read the object lists
+    instead. Building *on* the industry rather than beside it was what made every
+    route this baseline proposed get rejected.
+    """
+    tiles: set[tuple[int, int]] = set()
+    for group in ("stations", "depots", "industries", "towns"):
+        for entry in state.get(group) or []:
+            tile = entry.get("tile")
+            if isinstance(tile, (list, tuple)) and len(tile) == 2:
+                tiles.add((int(tile[0]), int(tile[1])))
+    return tiles
 
 
 def _free_tile(

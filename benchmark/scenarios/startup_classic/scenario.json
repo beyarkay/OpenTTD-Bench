@@ -1,6 +1,5 @@
 {
   "description": "The reference scenario. A new company with \u00a3100,000, a \u00a3100,000 loan facility, no infrastructure, a temperate 64x64 map with mixed industry, and no competitors. Every other scenario is a deliberate variation on this one.",
-  "environment": "sim",
   "family": "startup",
   "goal": "Grow the company as much as possible.",
   "notes": "",

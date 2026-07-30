@@ -1,6 +1,5 @@
 {
   "description": "Triple the closure rate with little reopening. Deep specialisation is punished; diversification is rewarded.",
-  "environment": "sim",
   "family": "adverse",
   "goal": "Survive sustained industry collapse and still grow.",
   "notes": "",

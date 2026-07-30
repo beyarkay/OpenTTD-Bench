@@ -84,7 +84,6 @@ class TestScenarioCatalogue:
             goal=base.goal,
             params=dict(base.params),
             description="rewritten prose",
-            environment=base.environment,
             seeds=base.seeds,
             notes="new notes",
             source="/elsewhere/scenario.json",

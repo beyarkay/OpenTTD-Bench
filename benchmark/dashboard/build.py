@@ -44,7 +44,7 @@ class Submission:
     model: str
     benchmark_version: str
     protocol_version: str
-    environment: str
+    openttd_version: str
     agent_digest: str
     memory_mode: str
     memory_budget: int
@@ -91,7 +91,7 @@ class Submission:
             "model": self.model,
             "benchmark_version": self.benchmark_version,
             "protocol_version": self.protocol_version,
-            "environment": self.environment,
+            "openttd_version": self.openttd_version,
             "agent_config_digest": self.agent_digest,
             "agent": {
                 "memory_mode": self.memory_mode,
@@ -162,7 +162,7 @@ def load_submission(summary_path: Path) -> Submission:
         model=str(provider.get("model", "?")),
         benchmark_version=str((manifest.get("versions") or {}).get("benchmark_version", "?")),
         protocol_version=str((manifest.get("versions") or {}).get("protocol_version", "?")),
-        environment=str(config.get("environment", "?")),
+        openttd_version=str((manifest.get("versions") or {}).get("openttd_pinned_version", "?")),
         agent_digest=str(agent.get("digest", "?")),
         memory_mode=str(agent.get("memory_mode", "?")),
         memory_budget=int(agent.get("memory_budget_tokens", 0)),

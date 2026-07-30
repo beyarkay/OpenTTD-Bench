@@ -80,10 +80,10 @@ class TestVocabulary:
         assert vehicle_kind(2, "COAL") == "SHIP"
         assert vehicle_kind(3, "PASS") == "AIRCRAFT"
 
-    def test_terrain_codes_match_the_simulator(self):
-        from benchmark.env.constants import TERRAIN_COST_MULTIPLIER
+    def test_terrain_codes_cover_the_protocol_vocabulary(self):
+        from benchmark.env.constants import TERRAIN_CLASSES
 
-        assert set(TERRAIN_CODE_TO_NAME.values()) == set(TERRAIN_COST_MULTIPLIER)
+        assert set(TERRAIN_CODE_TO_NAME.values()) == set(TERRAIN_CLASSES)
 
 
 class TestConfiguration:
@@ -158,13 +158,6 @@ class TestConfiguration:
 
         with pytest.raises(EnvironmentError_, match="preview"):
             OpenTTDEnvironment().reset(object(), 0)
-
-    def test_checkpointing_refuses_rather_than_pretending(self):
-        from benchmark.env.base import EnvironmentError_
-
-        environment = OpenTTDEnvironment(allow_preview=True)
-        with pytest.raises(EnvironmentError_, match="not implemented"):
-            environment.snapshot()
 
 
 class TestGameScriptSource:

@@ -1,6 +1,5 @@
 {
   "description": "Only a handful of industries on a large map, so most candidate routes are worthless. Rewards search and site selection over volume of construction.",
-  "environment": "sim",
   "family": "terrain",
   "goal": "Find and exploit a thin industrial base.",
   "notes": "",

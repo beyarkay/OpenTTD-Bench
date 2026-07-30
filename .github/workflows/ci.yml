@@ -41,20 +41,44 @@ jobs:
       - name: Run the test suite
         run: python -m pytest tests -q
 
-  # A full pipeline run driven by a *scripted* provider. The script deliberately
-  # contains an invalid action and an unparseable reply, so the rejection and
-  # repair paths are exercised rather than merely present, and check_run.py
-  # asserts they were recorded with explanations.
-  scripted-episode:
-    name: scripted episode (mock provider)
+  # Everything downstream of this point needs the real game, because the real
+  # game is the only environment there is. That makes these jobs slow -- OpenTTD
+  # simulates in real time, about two seconds per in-game day -- so each one runs
+  # the fewest turns that still exercises the path it is there to test.
+  live-openttd:
+    name: live OpenTTD (real game)
     runs-on: ubuntu-latest
+    timeout-minutes: 40
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-python@v5
         with:
           python-version: "3.12"
+      - name: Install test dependencies
+        run: python -m pip install --disable-pip-version-check pytest
 
-      - name: Run a scripted episode over two seeds
+      - name: Cache the pinned OpenTTD release
+        id: cache-openttd
+        uses: actions/cache@v4
+        with:
+          path: .cache/openttd
+          key: openttd-14.1-opengfx-7.1-${{ runner.os }}-${{ runner.arch }}
+
+      - name: Fetch OpenTTD and OpenGFX
+        if: steps.cache-openttd.outputs.cache-hit != 'true'
+        run: scripts/fetch_openttd.sh
+
+      - name: Live bridge tests against a real server
+        env:
+          OPENTTD_BENCH_LIVE: "1"
+        run: python -m pytest tests/test_openttd.py -q
+
+      # A scripted provider, so the harness paths are what is under test rather
+      # than a model. The script deliberately contains an invalid action and an
+      # unparseable reply, so the rejection and repair paths are exercised rather
+      # than merely present. Two seeds, because aggregation over one is not
+      # aggregation.
+      - name: A scripted episode over two seeds
         run: python -m benchmark run --config configs/ci-mock.json --output-dir ci-results
 
       - name: The run is well formed
@@ -84,148 +108,39 @@ jobs:
           print("scripted transcript recorded exactly as written")
           PY
 
-      - name: Verify every recorded episode replays bit-for-bit
-        run: |
-          for run in ci-results/*/; do
-            python -m benchmark verify "$run"
-          done
-
-      - name: Upload the trace
-        if: always()
-        uses: actions/upload-artifact@v4
-        with:
-          name: scripted-episode
-          path: ci-results
-          if-no-files-found: warn
-
-  reproducibility:
-    name: reproducibility
-    runs-on: ubuntu-latest
-    steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-python@v5
-        with:
-          python-version: "3.12"
-
-      - name: Multi-seed run with aggregate statistics
-        run: |
-          python -m benchmark run \
-            --provider heuristic --model heuristic-v1 --thinking none \
-            --scenario startup_classic --scenario bankruptcy_recovery \
-            --seed 0 --seed 1 --seed 2 \
-            --turns 12 --output-dir ci-results
-
-      - name: The run is well formed
-        run: |
-          for run in ci-results/*/; do
-            python scripts/check_run.py "$run" --min-seeds 3
-          done
-
-      - name: Verify every recorded episode replays bit-for-bit
-        run: |
-          for run in ci-results/*/; do
-            python -m benchmark verify "$run"
-          done
-
-      - name: Determinism across a fresh process
-        # Same configuration, different process: the run id is derived from the
-        # configuration, so a repeat lands in its own directory and must match.
-        run: |
-          python -m benchmark run \
-            --provider heuristic --model heuristic-v1 --thinking none \
-            --scenario startup_classic --scenario bankruptcy_recovery \
-            --seed 0 --seed 1 --seed 2 \
-            --turns 12 --output-dir ci-repeat
-          python - <<'PY'
-          import pathlib
-          from benchmark.core.jsonio import read_jsonl
-
-          def digests(root):
-              paths = sorted(pathlib.Path(root).glob("*/episodes/*/seed-*/replay.jsonl"))
-              assert paths, f"no episodes under {root}"
-              return {
-                  str(path.relative_to(root)): [r["state_digest"] for r in read_jsonl(path)]
-                  for path in paths
-              }
-
-          first, second = digests("ci-results"), digests("ci-repeat")
-          shared = set(first) & set(second)
-          assert shared, "the two runs produced no comparable episodes"
-          for key in sorted(shared):
-              assert first[key] == second[key], f"{key} did not reproduce across processes"
-          print(f"{len(shared)} episode(s) reproduced across processes")
-          PY
-
-      - name: Build the dashboard
-        run: python -m benchmark dashboard ci-results --output-dir ci-site
-
-      - name: Upload the report and leaderboard
-        if: always()
-        uses: actions/upload-artifact@v4
-        with:
-          name: benchmark-report
-          path: |
-            ci-results/*/report.html
-            ci-results/*/run_summary.json
-            ci-site
-          if-no-files-found: warn
-
-  # The real game. Downloads the pinned OpenTTD release, runs the live bridge
-  # tests, and then drives a genuine episode through the CLI against a running
-  # server. Slow by nature -- OpenTTD simulates in real time -- so it is kept to
-  # two turns.
-  live-openttd:
-    name: live OpenTTD (real game)
-    runs-on: ubuntu-latest
-    timeout-minutes: 25
-    steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-python@v5
-        with:
-          python-version: "3.12"
-      - name: Install test dependencies
-        run: python -m pip install --disable-pip-version-check pytest
-
-      - name: Cache the pinned OpenTTD release
-        id: cache-openttd
-        uses: actions/cache@v4
-        with:
-          path: .cache/openttd
-          key: openttd-14.1-opengfx-7.1-${{ runner.os }}-${{ runner.arch }}
-
-      - name: Fetch OpenTTD and OpenGFX
-        if: steps.cache-openttd.outputs.cache-hit != 'true'
-        run: scripts/fetch_openttd.sh
-
-      - name: Live bridge tests against a real server
-        env:
-          OPENTTD_BENCH_LIVE: "1"
-        run: python -m pytest tests/test_openttd.py -q
-
-      - name: A real episode through the CLI
+      # The heuristic baseline plays using only the text of the prompt. If it can
+      # play, the prompt contains everything an agent needs and there is no hidden
+      # channel -- which is the claim this step exists to keep honest.
+      - name: The prompt is self-contained enough to play from
         run: |
           python -m benchmark run --config configs/ci-openttd.json --output-dir ci-openttd
           for run in ci-openttd/*/; do
             python scripts/check_run.py "$run"
           done
 
-      - name: Upload the OpenTTD trace and server log
+      - name: Build the dashboard
+        run: python -m benchmark dashboard ci-results --output-dir ci-site
+
+      - name: Upload the traces, report and server logs
         if: always()
         uses: actions/upload-artifact@v4
         with:
           name: live-openttd
           path: |
+            ci-results
             ci-openttd
+            ci-site
             /tmp/openttd-bench/**/server.log
           if-no-files-found: warn
 
-  # A real model, when a key is available. Skipped automatically on forks and on
-  # any repository without the secret, so it never blocks an outside contributor;
-  # when it does run, a failure is a real failure rather than a warning.
+  # A real model against the real game, when a key is available. Skipped
+  # automatically on forks and on any repository without the secret, so it never
+  # blocks an outside contributor; when it does run, a failure is a real failure
+  # rather than a warning.
   live-llm:
-    name: live LLM (real provider)
+    name: live LLM (real provider, real game)
     runs-on: ubuntu-latest
-    timeout-minutes: 20
+    timeout-minutes: 30
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-python@v5
@@ -243,6 +158,18 @@ jobs:
             echo "available=false" >> "$GITHUB_OUTPUT"
             echo "::notice::No ANTHROPIC_API_KEY secret; skipping the real-model job."
           fi
+
+      - name: Cache the pinned OpenTTD release
+        id: cache-openttd
+        if: steps.key.outputs.available == 'true'
+        uses: actions/cache@v4
+        with:
+          path: .cache/openttd
+          key: openttd-14.1-opengfx-7.1-${{ runner.os }}-${{ runner.arch }}
+
+      - name: Fetch OpenTTD and OpenGFX
+        if: steps.key.outputs.available == 'true' && steps.cache-openttd.outputs.cache-hit != 'true'
+        run: scripts/fetch_openttd.sh
 
       - name: Three turns against a real model
         if: steps.key.outputs.available == 'true'
