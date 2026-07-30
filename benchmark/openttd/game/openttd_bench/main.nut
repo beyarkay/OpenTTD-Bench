@@ -195,6 +195,21 @@ function OpenTTDBenchBridge::ProcessPending() {
 }
 
 function OpenTTDBenchBridge::Dispatch(command) {
+    /* Any error in here used to kill the GameScript outright. A single malformed
+     * command -- a missing field, a bad tile -- ended the episode, and the
+     * harness could only see a bridge that had stopped answering. A command the
+     * bridge cannot carry out is a normal event and must be reported as one. */
+    try {
+        DispatchCommand(command);
+    } catch (error) {
+        local verb = ("cmd" in command) ? command.cmd : "?";
+        Log(1, "command '" + verb + "' failed: " + error);
+        Reply("{\"t\":\"error\",\"cmd\":\"" + Escape("" + verb) +
+              "\",\"message\":\"" + Escape("" + error) + "\"}");
+    }
+}
+
+function OpenTTDBenchBridge::DispatchCommand(command) {
     local verb = ("cmd" in command) ? command.cmd : "";
     switch (verb) {
         case "ping":
@@ -213,8 +228,14 @@ function OpenTTDBenchBridge::Dispatch(command) {
          * Answers "is this station really in an industry's catchment" directly
          * instead of inferring it from distance -- which is how a station named
          * after a coal mine turned out to collect no coal for four months. */
+        /* Takes x and y as separate integers, not a [x,y] pair. The command
+         * reader below handles the grammar the harness actually sends, and every
+         * other command passes plain integers at the top level -- arrays appear
+         * only inside the objects in an "actions" batch. A command with a
+         * top-level array parses to nothing and is dropped in silence, which
+         * looks exactly like a bridge that is ignoring you. */
         case "probe":
-            Reply(ProbeTile(TileOf(command.tile),
+            Reply(ProbeTile(GSMap.GetTileIndex(command.x, command.y),
                             ("radius" in command) ? command.radius : 4));
             break;
         case "advance":
@@ -461,20 +482,41 @@ function OpenTTDBenchBridge::StationKinds(station) {
 }
 
 function OpenTTDBenchBridge::ProbeTile(tile, radius) {
+    /* Company mode, like the state extraction: the *List classes are scoped to
+     * the current company outside it, and this is the one difference between
+     * this query and the state read that has not been ruled out. */
+    local mode = GSCompanyMode(company_id);
+
     local out = "{\"t\":\"probe\",\"tile\":[" + GSMap.GetTileX(tile) + "," +
-                GSMap.GetTileY(tile) + "],\"radius\":" + radius + ",\"cargo\":{";
+                GSMap.GetTileY(tile) + "],\"radius\":" + radius +
+                ",\"valid_tile\":" + Bool(GSMap.IsValidTile(tile)) + ",\"cargo\":{";
     local first = true;
+    local seen = 0;
+    local failure = "";
     local cargoes = GSCargoList();
     for (local cargo = cargoes.Begin(); !cargoes.IsEnd(); cargo = cargoes.Next()) {
-        local produced = GSTile.GetCargoProduction(tile, cargo, 1, 1, radius);
-        local accepted = GSTile.GetCargoAcceptance(tile, cargo, 1, 1, radius);
+        seen++;
+        local produced = 0;
+        local accepted = 0;
+        /* Reported rather than thrown: if these are not callable from a
+         * GameScript, "every cargo is zero" and "the call does not exist" look
+         * identical from outside, and that ambiguity has already cost hours. */
+        try {
+            produced = GSTile.GetCargoProduction(tile, cargo, 1, 1, radius);
+            accepted = GSTile.GetCargoAcceptance(tile, cargo, 1, 1, radius);
+        } catch (error) {
+            failure = "" + error;
+            break;
+        }
         if (produced <= 0 && accepted <= 0) continue;
         if (!first) out = out + ",";
         first = false;
         out = out + "\"" + Escape(GSCargo.GetCargoLabel(cargo)) +
               "\":{\"produced\":" + produced + ",\"accepted\":" + accepted + "}";
     }
-    return out + "}}";
+    out = out + "},\"cargo_types_seen\":" + seen;
+    if (failure != "") out = out + ",\"error\":\"" + Escape(failure) + "\"";
+    return out + "}";
 }
 
 function OpenTTDBenchBridge::StationCargo(station) {
@@ -1195,7 +1237,12 @@ function OpenTTDBenchBridge::ParseCommand(text) {
      * error rather than guessed at. */
     local command = {};
     command.cmd <- ExtractString(text, "cmd");
-    foreach (key in ["days", "y0", "rows"]) {
+    /* Numeric fields are read from a fixed list. A command whose key is not here
+     * arrives without it, and the handler then dies on a missing index -- which
+     * kills the whole GameScript, ends the episode, and looks from the harness
+     * like a bridge that stopped answering. Adding a command means adding its
+     * keys here. */
+    foreach (key in ["days", "y0", "rows", "x", "y", "radius"]) {
         local value = ExtractNumber(text, key);
         if (value != null) command[key] <- value;
     }
