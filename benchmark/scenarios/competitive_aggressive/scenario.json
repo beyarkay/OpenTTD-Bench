@@ -1,0 +1,37 @@
+{
+  "description": "Three highly skilled rivals with fast expansion, strongly biased toward contesting the player's existing catchments. Drives the 'recovery after competitor expansion' metric.",
+  "environment": "sim",
+  "family": "competition",
+  "goal": "Survive and grow against three aggressive competitors.",
+  "notes": "",
+  "params": {
+    "base_population": 900,
+    "competitor_expansion_rate": 0.55,
+    "competitor_skill": 0.85,
+    "competitor_start_value": 420000,
+    "competitors": 3,
+    "days_per_turn": 30,
+    "industry_count": 20,
+    "industry_scale": 1.0,
+    "map_height": 64,
+    "map_width": 64,
+    "max_loan": 500000,
+    "start_year": 1950,
+    "starting_cash": 100000,
+    "starting_loan": 100000,
+    "terrain_roughness": 0.35,
+    "town_count": 12,
+    "turns": 48,
+    "water_fraction": 0.14
+  },
+  "scenario_id": "competitive_aggressive",
+  "seeds": [
+    0,
+    1,
+    2,
+    3,
+    4
+  ],
+  "title": "Competitive: Aggressive Rivals",
+  "version": "1.0.0"
+}

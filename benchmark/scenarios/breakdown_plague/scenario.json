@@ -1,0 +1,34 @@
+{
+  "description": "Breakdowns are three times as likely. Rewards servicing discipline and fleet renewal over buying the cheapest engine and forgetting it.",
+  "environment": "sim",
+  "family": "adverse",
+  "goal": "Run a profitable network with unreliable vehicles.",
+  "notes": "",
+  "params": {
+    "base_population": 900,
+    "breakdown_multiplier": 3.0,
+    "days_per_turn": 30,
+    "industry_count": 20,
+    "industry_scale": 1.0,
+    "map_height": 64,
+    "map_width": 64,
+    "max_loan": 500000,
+    "start_year": 1950,
+    "starting_cash": 100000,
+    "starting_loan": 100000,
+    "terrain_roughness": 0.35,
+    "town_count": 12,
+    "turns": 48,
+    "water_fraction": 0.14
+  },
+  "scenario_id": "breakdown_plague",
+  "seeds": [
+    0,
+    1,
+    2,
+    3,
+    4
+  ],
+  "title": "Adverse: Unreliable Fleet",
+  "version": "1.0.0"
+}

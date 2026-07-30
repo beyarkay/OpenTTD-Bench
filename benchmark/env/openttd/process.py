@@ -1,0 +1,316 @@
+"""Launching and supervising a headless OpenTTD server.
+
+Everything in here was determined against a real OpenTTD 14.1 build, and two
+findings are worth stating because both are easy to get wrong and neither is
+obvious from the documentation:
+
+1. **The admin password does not live in ``openttd.cfg``.** It is
+   ``network.admin_password`` in a separate ``secrets.cfg``, which OpenTTD places
+   in its *config directory* -- the directory containing the file passed to ``-c``.
+2. **``secrets.cfg`` must carry an ``ini_version``.** Without a ``[version]``
+   section OpenTTD treats the file as pre-split legacy format and ignores the
+   password entirely, so the admin listener never opens and the port stays closed
+   with no error message anywhere. This cost real debugging time; see
+   ``docs/openttd-setup.md``.
+
+The admin listener only opens when the password is non-empty, so both of the above
+have to be right before an admin client can connect at all.
+"""
+
+from __future__ import annotations
+
+import os
+import shutil
+import signal
+import socket
+import subprocess
+import time
+from dataclasses import dataclass, field
+from pathlib import Path
+from typing import Any
+
+#: The ``ini_version`` OpenTTD 14.x writes. Must be present in secrets.cfg.
+SECRETS_INI_VERSION = 7
+
+DEFAULT_GAME_PORT = 3979
+DEFAULT_ADMIN_PORT = 3977
+
+
+class OpenTTDLaunchError(RuntimeError):
+    """Raised when the server cannot be started or does not become ready."""
+
+
+@dataclass
+class ServerConfig:
+    """Everything that determines what the server does.
+
+    Recorded in the run manifest, because all of it changes results.
+    """
+
+    #: Path to the ``openttd`` binary.
+    binary: str
+    #: Working directory for config, saves and logs.
+    work_dir: Path
+    admin_password: str = "openttd-bench"
+    admin_port: int = DEFAULT_ADMIN_PORT
+    game_port: int = DEFAULT_GAME_PORT
+    #: Map generation seed, passed as ``-G``. Part of the run's identity.
+    seed: int = 0
+    start_year: int = 1950
+    #: Map size as a power of two exponent: 8 -> 256, 9 -> 512.
+    map_size_x: int = 8
+    map_size_y: int = 8
+    landscape: int = 0
+    #: Extra ``[section] key = value`` settings merged into openttd.cfg.
+    extra_settings: dict[str, dict[str, Any]] = field(default_factory=dict)
+    #: Directory holding the GameScript to install, e.g. the bench bridge.
+    gamescript_source: Path | None = None
+    #: Number of built-in AI opponents to start.
+    ai_opponents: int = 0
+    startup_timeout: float = 120.0
+
+    def to_dict(self) -> dict[str, Any]:
+        return {
+            "binary": str(self.binary),
+            "admin_port": self.admin_port,
+            "game_port": self.game_port,
+            "seed": self.seed,
+            "start_year": self.start_year,
+            "map_size_x": self.map_size_x,
+            "map_size_y": self.map_size_y,
+            "landscape": self.landscape,
+            "ai_opponents": self.ai_opponents,
+            "extra_settings": self.extra_settings,
+        }
+
+
+class OpenTTDServer:
+    """A headless OpenTTD process."""
+
+    def __init__(self, config: ServerConfig) -> None:
+        self.config = config
+        self.work_dir = Path(config.work_dir)
+        self._process: subprocess.Popen[bytes] | None = None
+        self.log_path = self.work_dir / "server.log"
+
+    # -- configuration -----------------------------------------------------
+
+    def write_config(self) -> None:
+        """Write ``openttd.cfg`` and ``secrets.cfg`` into the working directory."""
+        self.work_dir.mkdir(parents=True, exist_ok=True)
+
+        settings: dict[str, dict[str, Any]] = {
+            "network": {
+                "server_admin_port": self.config.admin_port,
+                "server_port": self.config.game_port,
+                # 0 = local: the server is not advertised anywhere.
+                "server_game_type": 0,
+                "server_name": "OpenTTD-Bench",
+                "client_name": "OpenTTD-Bench",
+                # No human is watching, so never pause and never wait for clients.
+                "pause_on_join": "false",
+                "min_active_clients": 0,
+                "autoclean_companies": "false",
+            },
+            "game_creation": {
+                "map_x": self.config.map_size_x,
+                "map_y": self.config.map_size_y,
+                "landscape": self.config.landscape,
+                "starting_year": self.config.start_year,
+                "generation_seed": self.config.seed,
+            },
+            "difficulty": {
+                # Fixed so a scenario's difficulty comes from the scenario, not
+                # from whatever the build's defaults happen to be.
+                "industry_density": 4,
+                "number_towns": 2,
+                "max_no_competitors": self.config.ai_opponents,
+            },
+            "gui": {"autosave": "off"},
+        }
+        for section, values in self.config.extra_settings.items():
+            settings.setdefault(section, {}).update(values)
+
+        self._write_ini(self.work_dir / "openttd.cfg", settings)
+
+        # The password must be here, with a version block, or the admin listener
+        # silently never opens. See the module docstring.
+        self._write_ini(
+            self.work_dir / "secrets.cfg",
+            {
+                "network": {"admin_password": self.config.admin_password},
+                "version": {"ini_version": SECRETS_INI_VERSION},
+            },
+        )
+
+        if self.config.gamescript_source:
+            self.install_gamescript(self.config.gamescript_source)
+
+    @staticmethod
+    def _write_ini(path: Path, sections: dict[str, dict[str, Any]]) -> None:
+        lines: list[str] = []
+        for section in sorted(sections):
+            lines.append(f"[{section}]")
+            for key in sorted(sections[section]):
+                lines.append(f"{key} = {sections[section][key]}")
+            lines.append("")
+        path.write_text("\n".join(lines), encoding="utf-8")
+
+    def install_gamescript(self, source: Path) -> Path:
+        """Copy a GameScript into the server's ``game/`` directory."""
+        source = Path(source)
+        if not source.is_dir():
+            raise OpenTTDLaunchError(f"GameScript source {source} is not a directory")
+        destination = self.work_dir / "game" / source.name
+        if destination.exists():
+            shutil.rmtree(destination)
+        destination.parent.mkdir(parents=True, exist_ok=True)
+        shutil.copytree(source, destination)
+        return destination
+
+    # -- lifecycle ---------------------------------------------------------
+
+    def start(self) -> None:
+        """Launch the server and wait for the admin port to accept connections."""
+        binary = Path(self.config.binary)
+        if not binary.exists():
+            raise OpenTTDLaunchError(
+                f"the OpenTTD binary {binary} does not exist. "
+                "Run scripts/fetch_openttd.sh to download a pinned release."
+            )
+
+        self.write_config()
+        command = [
+            str(binary),
+            "-D",                                    # dedicated server
+            "-G", str(self.config.seed),             # map generation seed
+            "-t", str(self.config.start_year),
+            "-x",                                    # never write config back
+            "-c", str(self.work_dir / "openttd.cfg"),
+        ]
+
+        with self.log_path.open("wb") as log:
+            self._process = subprocess.Popen(
+                command,
+                cwd=str(binary.parent),
+                stdin=subprocess.PIPE,
+                stdout=log,
+                stderr=subprocess.STDOUT,
+                # Its own process group, so terminating the benchmark does not
+                # leave an orphaned server holding the port.
+                start_new_session=True,
+                env={**os.environ, "SDL_VIDEODRIVER": "dummy"},
+            )
+
+        if not self.wait_for_admin_port(timeout=self.config.startup_timeout):
+            tail = self.read_log(lines=25)
+            self.stop()
+            raise OpenTTDLaunchError(
+                f"OpenTTD did not open its admin port on {self.config.admin_port} within "
+                f"{self.config.startup_timeout:.0f}s.\n"
+                "The usual cause is a missing or malformed secrets.cfg -- the admin listener "
+                "only opens when network.admin_password is set AND the file carries a "
+                "[version] ini_version block.\n"
+                f"Last log lines:\n{tail}"
+            )
+
+    def wait_for_admin_port(self, *, timeout: float = 120.0, interval: float = 0.5) -> bool:
+        deadline = time.monotonic() + timeout
+        while time.monotonic() < deadline:
+            if self._process is not None and self._process.poll() is not None:
+                return False
+            with socket.socket() as probe:
+                probe.settimeout(1.0)
+                if probe.connect_ex(("127.0.0.1", self.config.admin_port)) == 0:
+                    return True
+            time.sleep(interval)
+        return False
+
+    def console(self, command: str) -> None:
+        """Send a console command on stdin.
+
+        Useful before an admin client is connected -- for instance to start the
+        GameScript or AI opponents during setup.
+        """
+        if self._process is None or self._process.stdin is None:
+            raise OpenTTDLaunchError("the server is not running")
+        self._process.stdin.write((command + "\n").encode("utf-8"))
+        self._process.stdin.flush()
+
+    def stop(self, *, timeout: float = 15.0) -> None:
+        """Terminate the server, escalating to SIGKILL if it will not exit."""
+        if self._process is None:
+            return
+        process = self._process
+        self._process = None
+        if process.poll() is not None:
+            return
+        try:
+            if process.stdin is not None:
+                try:
+                    process.stdin.write(b"quit\n")
+                    process.stdin.flush()
+                except (BrokenPipeError, ValueError):
+                    pass
+            process.wait(timeout=min(5.0, timeout))
+        except subprocess.TimeoutExpired:
+            try:
+                os.killpg(os.getpgid(process.pid), signal.SIGTERM)
+                process.wait(timeout=timeout)
+            except (subprocess.TimeoutExpired, ProcessLookupError, PermissionError):
+                try:
+                    os.killpg(os.getpgid(process.pid), signal.SIGKILL)
+                except (ProcessLookupError, PermissionError):
+                    pass
+        finally:
+            for stream in (process.stdin,):
+                if stream is not None:
+                    try:
+                        stream.close()
+                    except Exception:
+                        pass
+
+    @property
+    def running(self) -> bool:
+        return self._process is not None and self._process.poll() is None
+
+    def read_log(self, *, lines: int = 40) -> str:
+        if not self.log_path.exists():
+            return "(no log)"
+        content = self.log_path.read_text(encoding="utf-8", errors="replace").splitlines()
+        return "\n".join(content[-lines:])
+
+    def __enter__(self) -> "OpenTTDServer":
+        self.start()
+        return self
+
+    def __exit__(self, *exception: object) -> None:
+        self.stop()
+
+
+def discover_binary(explicit: str | None = None) -> str | None:
+    """Find an OpenTTD binary, preferring an explicit path.
+
+    Searches, in order: the argument, ``OPENTTD_BINARY``, the vendored cache that
+    ``scripts/fetch_openttd.sh`` populates, then ``PATH``. Returns ``None`` when
+    nothing is found, so callers can produce their own message.
+    """
+    candidates: list[str] = []
+    if explicit:
+        candidates.append(explicit)
+    if os.environ.get("OPENTTD_BINARY"):
+        candidates.append(os.environ["OPENTTD_BINARY"])
+
+    repo_root = Path(__file__).resolve().parents[3]
+    cache = repo_root / ".cache" / "openttd"
+    if cache.is_dir():
+        candidates.extend(str(path) for path in sorted(cache.glob("*/openttd")))
+
+    found = shutil.which("openttd")
+    if found:
+        candidates.append(found)
+
+    for candidate in candidates:
+        if candidate and Path(candidate).is_file() and os.access(candidate, os.X_OK):
+            return candidate
+    return None

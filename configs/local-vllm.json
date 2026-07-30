@@ -1,0 +1,19 @@
+{
+  "run_name": "local-qwen",
+  "environment": "sim",
+  "provider": {
+    "name": "local",
+    "model": "Qwen/Qwen3-32B",
+    "options": {
+      "base_url": "http://127.0.0.1:8000",
+      "supports_temperature": true,
+      "supports_seed": true,
+      "supports_json_mode": true,
+      "supports_thinking": false
+    }
+  },
+  "inference": { "thinking": "none", "temperature": 0.0, "seed": 7, "max_output_tokens": 8192 },
+  "agent": { "memory_mode": "stateful", "memory_budget_tokens": "64k" },
+  "suite": "all",
+  "output_dir": "results"
+}

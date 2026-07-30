@@ -1,0 +1,141 @@
+name: CI
+
+on:
+  push:
+    branches: ["**"]
+  pull_request:
+  workflow_dispatch:
+
+# The benchmark has no third-party runtime dependencies, so CI installs nothing
+# but pytest. If a job here ever needs a package to run the *benchmark*, that is a
+# regression worth failing over rather than fixing with an install line.
+env:
+  PYTHONDONTWRITEBYTECODE: "1"
+
+jobs:
+  tests:
+    name: tests (python ${{ matrix.python-version }})
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        python-version: ["3.11", "3.12", "3.13"]
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: ${{ matrix.python-version }}
+      - name: Install test dependencies
+        run: python -m pip install --disable-pip-version-check pytest
+      - name: Confirm the benchmark imports with no third-party packages
+        run: python -c "import benchmark, benchmark.metrics, benchmark.providers; print(benchmark.__version__)"
+      - name: Run the test suite
+        run: python -m pytest tests -q
+
+  reproducibility:
+    name: reproducibility
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      # The end-to-end claim: run episodes, then prove the recording reproduces.
+      - name: Smoke run
+        run: python -m benchmark run --config configs/smoke.json --output-dir ci-results
+
+      - name: Verify every recorded episode replays bit-for-bit
+        run: |
+          for run in ci-results/*/; do
+            python -m benchmark verify "$run"
+          done
+
+      - name: Multi-seed run with aggregate statistics
+        run: |
+          python -m benchmark run \
+            --provider heuristic --model heuristic-v1 --thinking none \
+            --scenario startup_classic --scenario bankruptcy_recovery \
+            --seed 0 --seed 1 --seed 2 \
+            --turns 12 --output-dir ci-results
+
+      - name: Build the dashboard
+        run: python -m benchmark dashboard ci-results --output-dir ci-site
+
+      - name: Determinism across a fresh process
+        # Same configuration, different process: the run id is derived from the
+        # configuration, so this lands in a new directory and must reproduce.
+        run: |
+          python -m benchmark run --config configs/smoke.json --output-dir ci-repeat
+          python - <<'PY'
+          import pathlib
+          from benchmark.core.jsonio import read_jsonl
+
+          def digests(root):
+              paths = sorted(pathlib.Path(root).glob("*/episodes/*/seed-*/replay.jsonl"))
+              assert paths, f"no episodes under {root}"
+              return {
+                  str(path.relative_to(root)): [r["state_digest"] for r in read_jsonl(path)]
+                  for path in paths
+              }
+
+          first, second = digests("ci-results"), digests("ci-repeat")
+          shared = set(first) & set(second)
+          assert shared, "the two runs produced no comparable episodes"
+          for key in sorted(shared):
+              assert first[key] == second[key], f"{key} did not reproduce across processes"
+          print(f"{len(shared)} episode(s) reproduced across processes")
+          PY
+
+      - name: Upload the report and leaderboard
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: benchmark-report
+          path: |
+            ci-results/*/report.html
+            ci-results/*/run_summary.json
+            ci-site
+          if-no-files-found: warn
+
+  docs:
+    name: docs and schemas
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: Generated reference tables are up to date
+        run: python scripts/generate_reference_docs.py --check
+      - name: Exported schemas are valid JSON
+        run: |
+          python -m benchmark export-schema ci-schemas
+          python -c "
+          import json, pathlib
+          files = sorted(pathlib.Path('ci-schemas').glob('*.json'))
+          assert files, 'no schemas were exported'
+          for path in files:
+              json.loads(path.read_text())
+          print(f'{len(files)} schema file(s) valid')
+          "
+      - name: Every documentation link resolves
+        run: |
+          python - <<'PY'
+          import re, sys
+          from pathlib import Path
+
+          docs = Path("benchmark/docs")
+          broken = []
+          for path in sorted(docs.glob("*.md")):
+              for target in re.findall(r"\]\(([^)]+)\)", path.read_text(encoding="utf-8")):
+                  if target.startswith(("http://", "https://", "#")):
+                      continue
+                  resolved = (path.parent / target.split("#", 1)[0]).resolve()
+                  if not resolved.exists():
+                      broken.append(f"{path.name} -> {target}")
+          if broken:
+              print("broken links:", *broken, sep="\n  ")
+              sys.exit(1)
+          print("all internal documentation links resolve")
+          PY

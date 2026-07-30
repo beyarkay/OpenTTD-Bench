@@ -1,0 +1,9 @@
+{
+  "run_name": "baseline",
+  "environment": "sim",
+  "provider": { "name": "heuristic", "model": "heuristic-v1" },
+  "inference": { "thinking": "none", "max_output_tokens": 4096 },
+  "agent": { "memory_mode": "stateful", "memory_budget_tokens": "64k" },
+  "suite": "all",
+  "output_dir": "results"
+}

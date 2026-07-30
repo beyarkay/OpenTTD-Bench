@@ -1,0 +1,13 @@
+{
+  "run_name": "openrouter",
+  "environment": "sim",
+  "provider": {
+    "name": "openrouter",
+    "model": "deepseek/deepseek-r1",
+    "options": { "pin_provider": true }
+  },
+  "inference": { "thinking": "medium", "max_output_tokens": 16000 },
+  "agent": { "memory_mode": "stateful", "memory_budget_tokens": "64k" },
+  "suite": "all",
+  "output_dir": "results"
+}

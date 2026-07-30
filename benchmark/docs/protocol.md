@@ -1,0 +1,189 @@
+# Benchmark protocol
+
+This document is normative. An implementation that follows it will produce results
+comparable with any other implementation at the same `PROTOCOL_VERSION`.
+
+Current `PROTOCOL_VERSION`: **1**
+
+## The loop
+
+An episode is a `(scenario, seed)` pair run for a fixed number of turns. Each turn:
+
+1. The harness reads a **structured observation** from the environment.
+2. It renders a **prompt** from the observation, the agent's carried memory, and the
+   previous turn's feedback.
+3. The model returns a **response envelope** containing zero or more actions.
+4. Each action passes **three validation stages**; accepted actions are executed
+   against the environment in the order given.
+5. Simulated time advances by exactly one turn.
+6. Metrics are snapshotted and six artefacts are written.
+7. A checkpoint is written, making the episode resumable from this point.
+
+The agent never sees pixels, never sees another company's internals, and has no
+channel to the harness other than the response envelope.
+
+## Observation
+
+A JSON object. Fields the agent can rely on at protocol version 1:
+
+| Field | Meaning |
+|---|---|
+| `protocol_version` | Always `"1"` at this version |
+| `turn`, `turns_remaining`, `date`, `days_per_turn` | Position in the episode |
+| `cash`, `loan`, `max_loan`, `company_value`, `net_worth` | Company finances |
+| `revenue_last_turn`, `costs_last_turn`, `profit_last_turn` | Last turn's flow |
+| `map` | `width`, `height`, `terrain` (row strings), `terrain_codes` |
+| `goal` | The scenario's stated objective |
+| `vehicles`, `stations`, `depots` | Owned assets, with ids |
+| `industries`, `towns` | Sources and sinks, with `served_by` |
+| `competitors` | Rivals' **public** figures only |
+| `available_engines` | What can be bought this year |
+| `construction_costs` | Every price the agent needs to budget |
+| `recent_events` | World events from recent turns |
+
+`map.terrain` is a list of strings, one per row: the class of tile `[x, y]` is
+`map.terrain[y][x]`. Withholding it would test guessing rather than planning — a
+human player can see the landscape, so the agent gets the structured equivalent.
+
+## Response envelope
+
+```json
+{
+  "thoughts": "free text, recorded, never parsed for actions",
+  "plan":   { "horizon_turns": 12, "goals": ["stable objective names"] },
+  "notes":  "text carried into the next turn when memory is stateful",
+  "actions": [ { "action": "BuildStation", "tile": [12, 30], "kind": "TRUCK" } ]
+}
+```
+
+Only `actions` is required. The parser is tolerant about *packaging* (Markdown
+fences, surrounding prose, a trailing comma) and strict about *content*: the
+envelope must validate against the response schema. There is **no**
+natural-language interpretation of actions — an unparseable response produces a
+recorded parse failure and a formatting-repair retry, never a guessed action.
+
+## Actions
+
+20 action types across five categories, tabulated in full under
+[Action reference](#action-reference) below. `python -m benchmark list actions`
+prints the same list with complete schemas; `python -m benchmark export-schema DIR`
+writes them as JSON Schema.
+
+Two rules that trip up new agents:
+
+- Actions execute **in order** within a turn, and the observation is re-read after
+  each accepted mutating action, so an id created earlier in the turn *is* usable
+  later in the same turn — build a station and rename it in one reply if you like.
+  What you cannot do is refer to an id that no action has created yet.
+- `SkipTurn` is the only non-mutating action. An empty action list is treated as a
+  skip but records no reasoning.
+
+## Validation
+
+Every action passes three gates. A rejection at any gate is recorded *with an
+explanation* and fed back to the agent on the next turn.
+
+| Stage | Question | Example rejection |
+|---|---|---|
+| `schema` | Well-formed action of a known type? | `unknown action 'BuildTrain'; did you mean 'BuildRail'?` |
+| `semantic` | Consistent with the current observation? | `order 0 refers to station 7, which does not exist` |
+| `environment` | Does the world accept it? | `tile (32, 8) is water; use BuildBridge to cross it` |
+
+The semantic stage exists because the environment can only answer "no", whereas
+the observation is enough to explain *why* in the agent's own terms. Where a rule
+needs authoritative world state the environment is the source of truth and the
+semantic stage lets it through.
+
+## Memory
+
+Two modes, and the choice is part of the agent configuration, not the model:
+
+- **`stateless`** — only the current observation and last turn's feedback.
+- **`stateful`** — additionally the agent's own notes, its declared plans, and a
+  compressed summary of older turns, up to a token budget (16k / 64k / 256k / 1m).
+
+The budget is enforced with a provider-independent token estimate, deliberately not
+each vendor's tokeniser: otherwise "64k of memory" would mean a different amount of
+history per provider and confound every cross-provider comparison.
+
+## Thinking budget
+
+Five levels — `none`, `short`, `medium`, `long`, `unlimited` — mapped by each
+provider adapter onto its own mechanism (`output_config.effort`,
+`reasoning_effort`, and so on). The *names* belong to the benchmark, so "medium
+thinking" means the same configured intent across the leaderboard even though the
+underlying knob differs.
+
+A provider that cannot honour a requested parameter causes the run to **fail before
+it starts**, rather than dropping the parameter silently. See
+[reproducibility.md](reproducibility.md).
+
+## Recorded artefacts
+
+Per turn, all of it, with nothing summarised away:
+
+```
+turns/turn-0001/
+  state.json           the observation the agent saw, byte-identical
+  prompt.txt           the exact prompt sent
+  response.txt         the raw model output
+  parsed_actions.json  parse result + per-action validation results
+  metrics.json         metric snapshot after the turn
+  turn.json            timing, usage, cost, environment turn report
+```
+
+`turn.json` is written last, so its presence means the turn's record is complete.
+Resume relies on that invariant.
+
+## Action reference
+
+<!-- BEGIN GENERATED: actions -->
+
+Required fields are shown in bold. Every action is an exact JSON object; unknown fields are rejected rather than ignored.
+
+### Admin
+
+| Action | Fields | Mutating | Description |
+|---|---|---|---|
+| `RenameStation` | **`name`**, **`station_id`** | yes | Rename a station. Has no economic effect; recorded for naming-consistency analysis. |
+
+### Control
+
+| Action | Fields | Mutating | Description |
+|---|---|---|---|
+| `SkipTurn` | `reason` | no | Do nothing this turn. The only action that does not change the world; use it deliberately rather than emitting an empty action list. |
+
+### Finance
+
+| Action | Fields | Mutating | Description |
+|---|---|---|---|
+| `TakeLoan` | **`amount`** | yes | Draw down more of the available loan facility, up to the maximum. |
+| `RepayLoan` | **`amount`** | yes | Repay part of the outstanding loan from cash, reducing interest. |
+
+### Fleet
+
+| Action | Fields | Mutating | Description |
+|---|---|---|---|
+| `PurchaseVehicle` | `count`, **`depot_id`**, **`engine_id`**, `name`, `orders` | yes | Buy a vehicle from a depot and give it a route. The engine must be available in the current year and match the depot's mode. |
+| `SellVehicle` | **`vehicle_id`** | yes | Sell a vehicle for its depreciated value. It must be stopped in a depot. |
+| `ModifyOrders` | **`orders`**, **`vehicle_id`** | yes | Replace a vehicle's schedule wholesale. |
+| `SendVehicleToDepot` | **`vehicle_id`** | yes | Order a vehicle to the nearest depot for servicing, which restores reliability. |
+| `StartStopVehicle` | **`running`**, **`vehicle_id`** | yes | Start or stop a vehicle. Stopped vehicles earn nothing but still cost. |
+
+### Infrastructure
+
+| Action | Fields | Mutating | Description |
+|---|---|---|---|
+| `BuildRail` | `direction`, **`from`**, **`to`** | yes | Lay rail track along the straight line between two tiles. Both tiles must share a row, a column or a 45-degree diagonal. |
+| `BuildRoad` | **`from`**, **`to`** | yes | Lay road along the straight line between two tiles. |
+| `BuildStation` | **`kind`**, `length`, `name`, `platforms`, **`tile`** | yes | Build a station. Its catchment area collects cargo from nearby towns and industries. |
+| `BuildDepot` | **`kind`**, **`tile`** | yes | Build a depot, where vehicles of the matching mode are bought and serviced. |
+| `BuildBridge` | **`from`**, **`mode`**, **`to`** | yes | Bridge the gap between two tiles, crossing water or lower ground. |
+| `BuildTunnel` | **`from`**, **`mode`**, **`to`** | yes | Drive a tunnel between two tiles through higher ground. |
+| `BuildAirport` | `name`, `size`, **`tile`** | yes | Build an airport. Shorthand for BuildStation with kind AIRPORT, plus a size class that sets capacity and cost. |
+| `BuildDock` | `name`, **`tile`** | yes | Build a dock on a coastal tile. Shorthand for BuildStation with kind DOCK. |
+| `BuildSignal` | **`tile`**, `type` | yes | Place a signal on an existing rail tile to allow more trains to share track. |
+| `Terraform` | **`direction`**, **`from`**, **`to`** | yes | Raise, lower or level terrain over a rectangular area. |
+| `Demolish` | **`from`**, **`to`** | yes | Clear owned infrastructure from a rectangular area. Refunds nothing. |
+
+<!-- END GENERATED: actions -->

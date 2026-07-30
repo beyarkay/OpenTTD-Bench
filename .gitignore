@@ -1,0 +1,31 @@
+# Benchmark output. Runs are large, reproducible from the manifest, and specific to
+# one machine's model access -- they are results, not source.
+results/
+ci-results/
+ci-repeat/
+ci-site/
+ci-schemas/
+site/
+
+# The OpenTTD binary and graphics set, fetched by scripts/fetch_openttd.sh.
+.cache/
+
+# Python
+__pycache__/
+*.py[cod]
+*.egg-info/
+build/
+dist/
+.venv/
+venv/
+.pytest_cache/
+.mypy_cache/
+.ruff_cache/
+.coverage
+htmlcov/
+
+# Editors and OS
+.DS_Store
+.idea/
+.vscode/
+*.swp
