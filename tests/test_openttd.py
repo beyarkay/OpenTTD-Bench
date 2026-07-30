@@ -513,3 +513,56 @@ class TestLiveSavegame:
             assert isinstance(second.advance().done, bool)
         finally:
             second.close()
+
+
+class TestLogisticsSnapshot:
+    """The metric layer reads this, and it used to be hardcoded zeros.
+
+    Sixteen logistics metrics rendered as 0 in every report, which reads exactly
+    like an agent that hauled nothing. There was no way to tell a stub from a
+    genuinely idle network from outside the process.
+    """
+
+    def _environment(self, state):
+        environment = OpenTTDEnvironment(allow_preview=True)
+        environment._state = state
+        return environment
+
+    def test_delivered_cargo_comes_from_the_game(self):
+        snapshot = self._environment({
+            "industries": [
+                {"produces": {"COAL": {"transported": 40}, "IORE": {"transported": 5}}},
+                {"produces": {"COAL": {"transported": 15}}},
+            ],
+        }).logistics_snapshot()
+        assert snapshot["cargo_delivered"] == {"COAL": 55, "IORE": 5}
+        assert snapshot["units_delivered"] == 60
+
+    def test_an_idle_network_reports_nothing_moved(self):
+        """The honest zero, which must be reachable as well as the non-zero."""
+        snapshot = self._environment({
+            "industries": [{"produces": {"COAL": {"transported": 0}}}],
+        }).logistics_snapshot()
+        assert snapshot["cargo_delivered"] == {}
+        assert snapshot["units_delivered"] == 0
+
+    def test_station_ratings_are_averaged_per_station(self):
+        snapshot = self._environment({
+            "stations": [{"station_id": 3, "ratings": {"COAL": 0.8, "GOOD": 0.6}}],
+        }).logistics_snapshot()
+        assert snapshot["station_ratings"] == {"3": 0.7}
+
+    def test_a_station_with_no_ratings_is_omitted_rather_than_scored_zero(self):
+        """A brand-new station has no rating yet; calling that 0.0 would drag the
+        mean down and read as a neglected station."""
+        snapshot = self._environment({
+            "stations": [{"station_id": 3, "ratings": {}}],
+        }).logistics_snapshot()
+        assert snapshot["station_ratings"] == {}
+
+    def test_vehicles_in_a_depot_count_as_idle(self):
+        snapshot = self._environment({
+            "vehicles": [{"in_depot": True}, {"in_depot": False}, {"in_depot": False}],
+        }).logistics_snapshot()
+        assert snapshot["vehicles"] == 3
+        assert snapshot["idle_vehicles"] == 1

@@ -665,14 +665,44 @@ class OpenTTDEnvironment:
         }
 
     def logistics_snapshot(self) -> dict[str, Any]:
+        """What the network moved, as the game reports it.
+
+        Cargo and ratings used to be hardcoded ``{}`` and ``0`` here. That is
+        worse than missing: sixteen logistics metrics rendered as zero in every
+        report, indistinguishable from an agent that hauled nothing, and there
+        was no way to tell the two apart from the outside.
+
+        ``units_delivered`` is OpenTTD's *last month transported* summed over
+        industries -- what was collected and taken away. The game keeps no
+        cumulative per-episode total, so this is a rate rather than a running
+        sum, and the metric layer is told as much by the name of the field it
+        reads.
+        """
+        stations = self._state.get("stations") or []
+        industries = self._state.get("industries") or []
+
+        delivered: dict[str, int] = {}
+        for industry in industries:
+            for cargo, block in (industry.get("produces") or {}).items():
+                if isinstance(block, dict):
+                    moved = int(block.get("transported", 0) or 0)
+                    if moved:
+                        delivered[cargo] = delivered.get(cargo, 0) + moved
+
+        ratings: dict[str, float] = {}
+        for station in stations:
+            values = [float(value) for value in (station.get("ratings") or {}).values()]
+            if values:
+                ratings[str(station.get("station_id"))] = round(sum(values) / len(values), 4)
+
         return {
             "vehicles": len(self._state.get("vehicles") or []),
             "idle_vehicles": sum(
                 1 for vehicle in self._state.get("vehicles") or [] if vehicle.get("in_depot")
             ),
-            "station_ratings": {},
-            "cargo_delivered": {},
-            "units_delivered": 0,
+            "station_ratings": ratings,
+            "cargo_delivered": delivered,
+            "units_delivered": sum(delivered.values()),
         }
 
     def infrastructure_snapshot(self) -> dict[str, Any]:
