@@ -110,6 +110,7 @@ benchmark/
   replay/            reader, reconstruction/verification, static viewer
   dashboard/         per-run report, cross-run leaderboard, charts, CSS
   openttd/game/      the GameScript bridge (Squirrel)
+  openttd/ai/        the seat AI, which exists only to found a company
   docs/              this documentation
 configs/             ready-made run configurations
 scripts/             fetch_openttd.sh and helpers

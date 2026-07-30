@@ -57,7 +57,14 @@ class SimEnvironment(Environment):
 
     name = "sim"
 
-    def __init__(self) -> None:
+    def __init__(self, **options: Any) -> None:
+        # The simulator takes no options; accepting and ignoring them keeps the
+        # factory signature uniform, and an unknown option is refused rather than
+        # silently dropped so a typo in a config cannot look like it took effect.
+        if options:
+            raise TypeError(
+                f"the sim environment takes no options, got: {', '.join(sorted(options))}"
+            )
         self._scenario: Any = None
         self._params: dict[str, Any] = {}
         self._rng = DeterministicRNG(0)

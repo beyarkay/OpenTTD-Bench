@@ -139,7 +139,15 @@ class RunConfig:
 
     #: Human-readable label for the run, used in the output directory name.
     run_name: str = "run"
-    environment: str = "sim"
+    #: Environment to run in. Empty means "whatever the scenario declares", which
+    #: is the common case; setting it here overrides the scenario. Without the
+    #: empty default a scenario's own choice could never be honoured, because a
+    #: config default would always win and the CLI flag would look like it did
+    #: nothing.
+    environment: str = ""
+    #: Options passed to the environment adapter, recorded in the manifest because
+    #: an environment configured differently is a different experiment.
+    environment_options: dict[str, Any] = field(default_factory=dict)
     provider: ProviderConfig = field(default_factory=ProviderConfig)
     inference: InferenceParams = field(default_factory=InferenceParams)
     agent: AgentConfig = field(default_factory=AgentConfig)
@@ -161,7 +169,7 @@ class RunConfig:
     def __post_init__(self) -> None:
         if self.inference.thinking not in THINKING_BUDGETS:
             raise ConfigError(f"inference.thinking must be one of {THINKING_BUDGETS}")
-        if self.environment not in ("sim", "openttd"):
+        if self.environment and self.environment not in ("sim", "openttd"):
             raise ConfigError(f"unknown environment {self.environment!r}")
         # Checked here rather than at first use: discovering a mistyped provider
         # name after an hour of episodes have run is a waste of an experiment.
@@ -187,6 +195,7 @@ class RunConfig:
             "benchmark_version": BENCHMARK_VERSION,
             "protocol_version": PROTOCOL_VERSION,
             "environment": self.environment,
+            "environment_options": dict(self.environment_options),
             "provider": self.provider.to_dict(),
             "inference": self.inference.to_dict(),
             "agent": self.agent.to_dict(),
@@ -220,6 +229,7 @@ class RunConfig:
         return {
             "run_name": self.run_name,
             "environment": self.environment,
+            "environment_options": dict(self.environment_options),
             "provider": self.provider.to_dict(),
             "inference": self.inference.to_dict(),
             "agent": self.agent.to_dict(),
@@ -257,7 +267,8 @@ class RunConfig:
         )
         return cls(
             run_name=data.get("run_name", "run"),
-            environment=data.get("environment", "sim"),
+            environment=data.get("environment", ""),
+            environment_options=dict(data.get("environment_options") or {}),
             provider=ProviderConfig.from_dict(data.get("provider") or {}),
             inference=inference,
             agent=AgentConfig.from_dict(data.get("agent") or {}),

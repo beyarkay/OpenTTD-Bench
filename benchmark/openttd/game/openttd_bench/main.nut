@@ -9,22 +9,40 @@
  *                 and parses once the last one arrives.
  *
  *   GS -> admin   GSAdmin.Send() is capped at 1450 bytes of resulting JSON, so
- *                 outgoing state is also chunked: {"t":"state","i":..,"n":..,
- *                 "d":".."}. The Python side reassembles.
+ *                 outgoing state is also chunked the same way. The Python side
+ *                 reassembles.
  *
  * Commands the admin may send once reassembled:
  *
- *   {"cmd":"state"}                 dump the current observation
- *   {"cmd":"actions","batch":[..]}  execute actions in order, reply with results
- *   {"cmd":"advance","days":30}     let simulated time run, then reply "advanced"
- *   {"cmd":"ping"}                  reply "pong"
+ *   {"cmd":"ping"}                    reply "pong"
+ *   {"cmd":"state"}                   the current observation, minus terrain
+ *   {"cmd":"terrain","y0":N,"rows":M} terrain rows N..N+M-1, so a large map does
+ *                                     not have to fit in one reply
+ *   {"cmd":"actions","batch":[..]}    execute actions in order, reply per action
+ *   {"cmd":"advance","days":30}       let simulated time run, then reply
  *
- * Squirrel in OpenTTD has no JSON library, so encoding is written out by hand
- * below. It is verbose but has no dependencies and no surprises.
+ * Three things about this file are load-bearing and were each learned the hard
+ * way against a real 14.1 build:
+ *
+ *   1. An admin-port event yields its payload from GetObject(). Using the value
+ *      Convert() returns looks right and silently matches nothing, so the bridge
+ *      appears to hang rather than to fail.
+ *   2. The bridge starts with the map, before any admin client can have connected,
+ *      so a single "ready" announcement is sent into a void. It re-announces until
+ *      something answers.
+ *   3. State and actions both run inside GSCompanyMode. Outside it, the *List
+ *      classes are not scoped to a company and the construction calls have no
+ *      company to charge, so state comes back wrong and every build fails.
+ *
+ * Squirrel in OpenTTD has no JSON library, so encoding is written out by hand.
+ * Every section is wrapped in try/catch and reports its own failure text: without
+ * that, one wrong API name kills the script and the harness just waits forever.
  */
 
-const CHUNK_LIMIT = 1200;   // Leaves room for the envelope inside OpenTTD's 1450.
-const MAX_OPS_PER_TICK = 6; // Bounded work per tick so the server stays responsive.
+const CHUNK_LIMIT = 1200;       // Leaves room for the envelope inside OpenTTD's 1450.
+const MAX_OPS_PER_TICK = 6;     // Bounded work per tick so the server stays responsive.
+const READY_REPEAT_TICKS = 10;  // Re-announce readiness until the harness answers.
+const MAX_TERRAIN_ROWS = 24;    // Rows per terrain reply; bounds one payload.
 
 class OpenTTDBenchBridge extends GSController {
     company_id = 0;
@@ -34,10 +52,13 @@ class OpenTTDBenchBridge extends GSController {
     pending = null;        // Parsed commands awaiting execution
     advance_until = 0;     // Date to run to, for "advance"
     seq = 0;               // Reply sequence number
+    greeted = false;       // Whether the harness has sent us anything yet
+    failures = null;       // Per-section extraction failures, reported in state
 
     constructor() {
         inbox = {};
         pending = [];
+        failures = [];
     }
 }
 
@@ -46,11 +67,16 @@ function OpenTTDBenchBridge::Start() {
     log_level = GSController.GetSetting("log_level");
     Log(1, "bridge started for company " + company_id);
 
-    Reply("{\"t\":\"ready\",\"company\":" + company_id + "}");
-
+    local announcements = 0;
     while (true) {
         HandleEvents();
         ProcessPending();
+        if (!greeted) {
+            announcements = announcements + 1;
+            if (announcements % READY_REPEAT_TICKS == 1) {
+                Reply("{\"t\":\"ready\",\"company\":" + company_id + "}");
+            }
+        }
         this.Sleep(1);
     }
 }
@@ -92,7 +118,12 @@ function OpenTTDBenchBridge::HandleEvents() {
         if (event == null) continue;
         if (event.GetEventType() != GSEvent.ET_ADMIN_PORT) continue;
 
-        local payload = GSEventAdminPort.Convert(event);
+        /* Convert() casts the base event; GetObject() is what actually yields the
+         * JSON the admin sent, decoded into a Squirrel table. Using the converted
+         * event directly looks plausible and silently never matches anything. */
+        local admin_event = GSEventAdminPort.Convert(event);
+        if (admin_event == null) continue;
+        local payload = admin_event.GetObject();
         if (payload == null) continue;
         AcceptChunk(payload);
     }
@@ -125,6 +156,7 @@ function OpenTTDBenchBridge::AcceptChunk(payload) {
     inbox = {};
     inbox_expected = 0;
 
+    greeted = true;  /* Someone is listening; stop re-announcing readiness. */
     local command = ParseCommand(assembled);
     if (command != null) pending.push(command);
 }
@@ -159,6 +191,12 @@ function OpenTTDBenchBridge::Dispatch(command) {
         case "state":
             Reply(BuildState());
             break;
+        case "terrain":
+            Reply(BuildTerrain(
+                ("y0" in command) ? command.y0 : 0,
+                ("rows" in command) ? command.rows : MAX_TERRAIN_ROWS
+            ));
+            break;
         case "advance":
             local days = ("days" in command) ? command.days : 30;
             advance_until = GSDate.GetCurrentDate() + days;
@@ -176,69 +214,255 @@ function OpenTTDBenchBridge::Dispatch(command) {
 /* State extraction                                                   */
 /* ------------------------------------------------------------------ */
 
+function OpenTTDBenchBridge::Section(name, method, argument) {
+    /* Build one section, converting a Squirrel exception into a reported failure.
+     * A crash here would kill the whole script, and a dead script is
+     * indistinguishable from a slow one from the harness's point of view.
+     *
+     * Dispatch is by method name rather than by closure: a closure passed through
+     * bindenv(this) resolves its free variables against the instance, so an
+     * enclosing local silently becomes "the index 'x' does not exist" at runtime. */
+    /* Logged on entry, not just on failure: if a section hangs rather than throws,
+     * the last line in the log is the only thing that says which one. */
+    Log(2, "section " + name);
+    try {
+        return this[method](argument);
+    } catch (exception) {
+        failures.push(name + ": " + exception);
+        Log(1, "section " + name + " failed: " + exception);
+        return "null";
+    }
+}
+
 function OpenTTDBenchBridge::BuildState() {
+    failures = [];
     local company = GSCompany.ResolveCompanyID(company_id);
     if (company == GSCompany.COMPANY_INVALID) {
-        return "{\"t\":\"state\",\"error\":\"company does not exist\"}";
+        return "{\"t\":\"state\",\"error\":\"company " + company_id +
+               " does not exist; the seat AI has not started yet\"}";
     }
 
-    local date = GSDate.GetCurrentDate();
+    /* Company mode for the whole extraction: the *List classes are scoped to the
+     * current company, and outside company mode they are not scoped at all. */
+    local mode = GSCompanyMode(company_id);
+
     local out = "{\"t\":\"state\"";
-    out = out + ",\"date\":\"" + GSDate.GetYear(date) + "-" +
-          Pad2(GSDate.GetMonth(date)) + "-" + Pad2(GSDate.GetDayOfMonth(date)) + "\"";
-    out = out + ",\"cash\":" + GSCompany.GetBankBalance(company);
-    out = out + ",\"loan\":" + GSCompany.GetLoanAmount();
-    out = out + ",\"max_loan\":" + GSCompany.GetMaxLoanAmount();
-    out = out + ",\"company_value\":" + GSCompany.GetQuarterlyCompanyValue(company, GSCompany.CURRENT_QUARTER);
-    out = out + ",\"income\":" + GSCompany.GetQuarterlyIncome(company, GSCompany.CURRENT_QUARTER);
-    out = out + ",\"expenses\":" + GSCompany.GetQuarterlyExpenses(company, GSCompany.CURRENT_QUARTER);
-    out = out + ",\"map\":{\"width\":" + GSMap.GetMapSizeX() + ",\"height\":" + GSMap.GetMapSizeY() + "}";
-    out = out + ",\"vehicles\":" + BuildVehicles(company);
-    out = out + ",\"stations\":" + BuildStations(company);
-    out = out + ",\"towns\":" + BuildTowns();
-    out = out + ",\"industries\":" + BuildIndustries();
+    out = out + ",\"date\":\"" + DateString() + "\"";
+    out = out + ",\"finance\":" + Section("finance", "BuildFinance", company);
+    out = out + ",\"map\":" + Section("map", "BuildMap", 0);
+    out = out + ",\"vehicles\":" + Section("vehicles", "BuildVehicles", 0);
+    out = out + ",\"stations\":" + Section("stations", "BuildStations", 0);
+    out = out + ",\"depots\":" + Section("depots", "BuildDepots", 0);
+    out = out + ",\"towns\":" + Section("towns", "BuildTowns", 0);
+    out = out + ",\"industries\":" + Section("industries", "BuildIndustries", 0);
+    out = out + ",\"engines\":" + Section("engines", "BuildEngines", 0);
+    out = out + ",\"competitors\":" + Section("competitors", "BuildCompetitors", 0);
+    out = out + ",\"cargo\":" + Section("cargo", "BuildCargoTypes", 0);
+    out = out + ",\"failures\":" + StringArray(failures);
     out = out + "}";
+
+    mode = null;  /* Leave company mode. */
     return out;
 }
 
-function OpenTTDBenchBridge::BuildVehicles(company) {
+function OpenTTDBenchBridge::DateString() {
+    local date = GSDate.GetCurrentDate();
+    return GSDate.GetYear(date) + "-" + Pad2(GSDate.GetMonth(date)) + "-" +
+           Pad2(GSDate.GetDayOfMonth(date));
+}
+
+function OpenTTDBenchBridge::BuildFinance(company) {
+    local out = "{\"cash\":" + GSCompany.GetBankBalance(company);
+    out = out + ",\"loan\":" + GSCompany.GetLoanAmount();
+    out = out + ",\"max_loan\":" + GSCompany.GetMaxLoanAmount();
+    out = out + ",\"company_value\":" +
+          GSCompany.GetQuarterlyCompanyValue(company, GSCompany.CURRENT_QUARTER);
+    out = out + ",\"income\":" +
+          GSCompany.GetQuarterlyIncome(company, GSCompany.CURRENT_QUARTER);
+    out = out + ",\"expenses\":" +
+          GSCompany.GetQuarterlyExpenses(company, GSCompany.CURRENT_QUARTER);
+    /* Last quarter as well, so the harness can report a completed period rather
+     * than a partial one that shrinks as the quarter advances. */
+    out = out + ",\"income_last_quarter\":" + GSCompany.GetQuarterlyIncome(company, 1);
+    out = out + ",\"expenses_last_quarter\":" + GSCompany.GetQuarterlyExpenses(company, 1);
+    return out + "}";
+}
+
+function OpenTTDBenchBridge::BuildMap(unused) {
+    return "{\"width\":" + GSMap.GetMapSizeX() + ",\"height\":" + GSMap.GetMapSizeY() + "}";
+}
+
+function OpenTTDBenchBridge::BuildTerrain(y0, rows) {
+    /* Terrain is paged: a 256x256 map is 65k characters, far past one payload, and
+     * it is static apart from terraforming -- so the harness fetches it in bands
+     * and caches it rather than paying for it every turn. */
+    local width = GSMap.GetMapSizeX();
+    local height = GSMap.GetMapSizeY();
+    if (y0 < 0) y0 = 0;
+    if (rows > MAX_TERRAIN_ROWS) rows = MAX_TERRAIN_ROWS;
+    local last = y0 + rows;
+    if (last > height) last = height;
+
+    local out = "{\"t\":\"terrain\",\"y0\":" + y0 + ",\"height\":" + height +
+                ",\"width\":" + width + ",\"rows\":[";
+    for (local y = y0; y < last; y++) {
+        if (y > y0) out = out + ",";
+        local row = "";
+        for (local x = 0; x < width; x++) {
+            row = row + TerrainCode(GSMap.GetTileIndex(x, y));
+        }
+        out = out + "\"" + row + "\"";
+    }
+    return out + "]}";
+}
+
+function OpenTTDBenchBridge::TerrainCode(tile) {
+    /* One character per tile, matching the reference simulator's vocabulary so the
+     * same prompt text describes both environments. */
+    if (GSTile.IsWaterTile(tile)) return "W";
+    if (GSTile.IsSteepSlope(GSTile.GetSlope(tile))) return "M";
+    if (GSTile.GetSlope(tile) != GSTile.SLOPE_FLAT) return "H";
+    if (!GSTile.IsBuildable(tile)) return "R";
+    return "F";
+}
+
+function OpenTTDBenchBridge::BuildVehicles(unused) {
     local out = "[";
     local first = true;
     local list = GSVehicleList();
     for (local vehicle = list.Begin(); !list.IsEnd(); vehicle = list.Next()) {
         if (!first) out = out + ",";
         first = false;
+        local tile = GSVehicle.GetLocation(vehicle);
         out = out + "{\"vehicle_id\":" + vehicle;
         out = out + ",\"name\":\"" + Escape(GSVehicle.GetName(vehicle)) + "\"";
-        out = out + ",\"kind\":" + GSVehicle.GetVehicleType(vehicle);
-        out = out + ",\"age\":" + GSVehicle.GetAge(vehicle);
+        out = out + ",\"type\":" + GSVehicle.GetVehicleType(vehicle);
+        out = out + ",\"engine\":" + GSVehicle.GetEngineType(vehicle);
+        out = out + ",\"tile\":[" + GSMap.GetTileX(tile) + "," + GSMap.GetTileY(tile) + "]";
+        out = out + ",\"age_days\":" + GSVehicle.GetAge(vehicle);
         out = out + ",\"reliability\":" + GSVehicle.GetReliability(vehicle);
+        /* Max speed is a property of the engine, not of the built vehicle: there
+         * is no GSVehicle.GetMaxSpeed, and asking for one kills the section. */
+        out = out + ",\"max_speed\":" +
+              GSEngine.GetMaxSpeed(GSVehicle.GetEngineType(vehicle));
+        out = out + ",\"current_speed\":" + GSVehicle.GetCurrentSpeed(vehicle);
         out = out + ",\"profit_this_year\":" + GSVehicle.GetProfitThisYear(vehicle);
         out = out + ",\"profit_last_year\":" + GSVehicle.GetProfitLastYear(vehicle);
-        out = out + ",\"orders\":" + GSOrder.GetOrderCount(vehicle);
-        out = out + ",\"in_depot\":" + (GSVehicle.IsInDepot(vehicle) ? "true" : "false");
+        out = out + ",\"in_depot\":" + Bool(GSVehicle.IsInDepot(vehicle));
+        out = out + ",\"stopped\":" + Bool(GSVehicle.IsStoppedInDepot(vehicle));
+        out = out + ",\"cargo\":" + VehicleCargo(vehicle);
+        out = out + ",\"orders\":" + VehicleOrders(vehicle);
         out = out + "}";
     }
     return out + "]";
 }
 
-function OpenTTDBenchBridge::BuildStations(company) {
+function OpenTTDBenchBridge::VehicleCargo(vehicle) {
+    /* Carried amount per cargo label. The agent needs this to tell a loaded
+     * vehicle from an empty one, which is most of diagnosing a bad route. */
+    local out = "{";
+    local first = true;
+    local cargoes = GSCargoList();
+    for (local cargo = cargoes.Begin(); !cargoes.IsEnd(); cargo = cargoes.Next()) {
+        local amount = GSVehicle.GetCargoLoad(vehicle, cargo);
+        if (amount <= 0) continue;
+        if (!first) out = out + ",";
+        first = false;
+        out = out + "\"" + Escape(GSCargo.GetCargoLabel(cargo)) + "\":" + amount;
+    }
+    return out + "}";
+}
+
+function OpenTTDBenchBridge::VehicleOrders(vehicle) {
+    local out = "[";
+    local count = GSOrder.GetOrderCount(vehicle);
+    for (local index = 0; index < count; index++) {
+        if (index > 0) out = out + ",";
+        local destination = GSOrder.GetOrderDestination(vehicle, index);
+        out = out + "{\"tile\":[" + GSMap.GetTileX(destination) + "," +
+              GSMap.GetTileY(destination) + "]";
+        out = out + ",\"station_id\":" + GSStation.GetStationID(destination);
+        out = out + ",\"flags\":" + GSOrder.GetOrderFlags(vehicle, index) + "}";
+    }
+    return out + "]";
+}
+
+function OpenTTDBenchBridge::BuildStations(unused) {
     local out = "[";
     local first = true;
     local list = GSStationList(GSStation.STATION_ANY);
     for (local station = list.Begin(); !list.IsEnd(); station = list.Next()) {
         if (!first) out = out + ",";
         first = false;
-        local tile = GSStation.GetLocation(station);
+        local tile = GSBaseStation.GetLocation(station);
         out = out + "{\"station_id\":" + station;
-        out = out + ",\"name\":\"" + Escape(GSStation.GetName(station)) + "\"";
+        out = out + ",\"name\":\"" + Escape(GSBaseStation.GetName(station)) + "\"";
         out = out + ",\"tile\":[" + GSMap.GetTileX(tile) + "," + GSMap.GetTileY(tile) + "]";
+        out = out + ",\"waiting\":" + StationCargo(station);
+        out = out + ",\"ratings\":" + StationRatings(station);
         out = out + "}";
     }
     return out + "]";
 }
 
-function OpenTTDBenchBridge::BuildTowns() {
+function OpenTTDBenchBridge::StationCargo(station) {
+    local out = "{";
+    local first = true;
+    local cargoes = GSCargoList();
+    for (local cargo = cargoes.Begin(); !cargoes.IsEnd(); cargo = cargoes.Next()) {
+        local waiting = GSStation.GetCargoWaiting(station, cargo);
+        if (waiting <= 0) continue;
+        if (!first) out = out + ",";
+        first = false;
+        out = out + "\"" + Escape(GSCargo.GetCargoLabel(cargo)) + "\":" + waiting;
+    }
+    return out + "}";
+}
+
+function OpenTTDBenchBridge::StationRatings(station) {
+    /* Rating drives both revenue and how much cargo a source sends, so omitting it
+     * would hide the mechanism that makes neglecting a station costly. */
+    local out = "{";
+    local first = true;
+    local cargoes = GSCargoList();
+    for (local cargo = cargoes.Begin(); !cargoes.IsEnd(); cargo = cargoes.Next()) {
+        if (!GSStation.HasCargoRating(station, cargo)) continue;
+        if (!first) out = out + ",";
+        first = false;
+        out = out + "\"" + Escape(GSCargo.GetCargoLabel(cargo)) + "\":" +
+              GSStation.GetCargoRating(station, cargo);
+    }
+    return out + "}";
+}
+
+function OpenTTDBenchBridge::BuildDepots(unused) {
+    local out = "[";
+    local first = true;
+    local list = GSDepotList(GSTile.TRANSPORT_ROAD);
+    for (local depot = list.Begin(); !list.IsEnd(); depot = list.Next()) {
+        if (!first) out = out + ",";
+        first = false;
+        out = out + "{\"tile\":[" + GSMap.GetTileX(depot) + "," + GSMap.GetTileY(depot) +
+              "],\"mode\":\"ROAD\"}";
+    }
+    local rail = GSDepotList(GSTile.TRANSPORT_RAIL);
+    for (local depot = rail.Begin(); !rail.IsEnd(); depot = rail.Next()) {
+        if (!first) out = out + ",";
+        first = false;
+        out = out + "{\"tile\":[" + GSMap.GetTileX(depot) + "," + GSMap.GetTileY(depot) +
+              "],\"mode\":\"RAIL\"}";
+    }
+    local water = GSDepotList(GSTile.TRANSPORT_WATER);
+    for (local depot = water.Begin(); !water.IsEnd(); depot = water.Next()) {
+        if (!first) out = out + ",";
+        first = false;
+        out = out + "{\"tile\":[" + GSMap.GetTileX(depot) + "," + GSMap.GetTileY(depot) +
+              "],\"mode\":\"WATER\"}";
+    }
+    return out + "]";
+}
+
+function OpenTTDBenchBridge::BuildTowns(unused) {
     local out = "[";
     local first = true;
     local list = GSTownList();
@@ -249,13 +473,15 @@ function OpenTTDBenchBridge::BuildTowns() {
         out = out + "{\"town_id\":" + town;
         out = out + ",\"name\":\"" + Escape(GSTown.GetName(town)) + "\"";
         out = out + ",\"population\":" + GSTown.GetPopulation(town);
+        out = out + ",\"houses\":" + GSTown.GetHouseCount(town);
         out = out + ",\"tile\":[" + GSMap.GetTileX(tile) + "," + GSMap.GetTileY(tile) + "]";
+        out = out + ",\"rating\":" + GSTown.GetRating(town, company_id);
         out = out + "}";
     }
     return out + "]";
 }
 
-function OpenTTDBenchBridge::BuildIndustries() {
+function OpenTTDBenchBridge::BuildIndustries(unused) {
     local out = "[";
     local first = true;
     local list = GSIndustryList();
@@ -267,6 +493,116 @@ function OpenTTDBenchBridge::BuildIndustries() {
         out = out + ",\"type\":" + GSIndustry.GetIndustryType(industry);
         out = out + ",\"name\":\"" + Escape(GSIndustry.GetName(industry)) + "\"";
         out = out + ",\"tile\":[" + GSMap.GetTileX(tile) + "," + GSMap.GetTileY(tile) + "]";
+        out = out + ",\"produces\":" + IndustryProduction(industry);
+        out = out + ",\"accepts\":" + IndustryAcceptance(industry);
+        out = out + "}";
+    }
+    return out + "]";
+}
+
+function OpenTTDBenchBridge::IndustryProduction(industry) {
+    local out = "{";
+    local first = true;
+    local cargoes = GSCargoList_IndustryProducing(industry);
+    for (local cargo = cargoes.Begin(); !cargoes.IsEnd(); cargo = cargoes.Next()) {
+        if (!first) out = out + ",";
+        first = false;
+        out = out + "\"" + Escape(GSCargo.GetCargoLabel(cargo)) + "\":{" +
+              "\"waiting\":" + GSIndustry.GetStockpiledCargo(industry, cargo) +
+              ",\"last_month\":" + GSIndustry.GetLastMonthProduction(industry, cargo) +
+              ",\"transported\":" + GSIndustry.GetLastMonthTransported(industry, cargo) + "}";
+    }
+    return out + "}";
+}
+
+function OpenTTDBenchBridge::IndustryAcceptance(industry) {
+    local out = "[";
+    local first = true;
+    local cargoes = GSCargoList_IndustryAccepting(industry);
+    for (local cargo = cargoes.Begin(); !cargoes.IsEnd(); cargo = cargoes.Next()) {
+        if (!first) out = out + ",";
+        first = false;
+        out = out + "\"" + Escape(GSCargo.GetCargoLabel(cargo)) + "\"";
+    }
+    return out + "]";
+}
+
+function OpenTTDBenchBridge::BuildEngines(unused) {
+    /* Only buyable engines: availability is a function of the in-game year, and an
+     * agent told about an engine it cannot buy would waste turns discovering that. */
+    local pieces = [];
+    foreach (entry in [
+        [GSVehicle.VT_ROAD, "ROAD"],
+        [GSVehicle.VT_RAIL, "RAIL"],
+        [GSVehicle.VT_WATER, "WATER"],
+        [GSVehicle.VT_AIR, "AIR"]
+    ]) {
+        local list = GSEngineList(entry[0]);
+        for (local engine = list.Begin(); !list.IsEnd(); engine = list.Next()) {
+            if (!GSEngine.IsBuildable(engine)) continue;
+            pieces.push(EngineJson(engine, entry[1]));
+        }
+    }
+    return JoinArray(pieces);
+}
+
+function OpenTTDBenchBridge::EngineJson(engine, mode) {
+    local out = "{\"engine_id\":" + engine;
+    out = out + ",\"name\":\"" + Escape(GSEngine.GetName(engine)) + "\"";
+    out = out + ",\"mode\":\"" + mode + "\"";
+    out = out + ",\"cargo\":\"" +
+          Escape(GSCargo.GetCargoLabel(GSEngine.GetCargoType(engine))) + "\"";
+    out = out + ",\"capacity\":" + GSEngine.GetCapacity(engine);
+    out = out + ",\"max_speed\":" + GSEngine.GetMaxSpeed(engine);
+    out = out + ",\"cost\":" + GSEngine.GetPrice(engine);
+    out = out + ",\"running_cost\":" + GSEngine.GetRunningCost(engine);
+    out = out + ",\"reliability\":" + GSEngine.GetReliability(engine);
+    return out + "}";
+}
+
+function OpenTTDBenchBridge::JoinArray(pieces) {
+    /* Squirrel has no join, and hand-rolled comma bookkeeping inside four nested
+     * loops is where malformed JSON comes from. Collect, then join once. */
+    local out = "[";
+    for (local index = 0; index < pieces.len(); index++) {
+        if (index > 0) out = out + ",";
+        out = out + pieces[index];
+    }
+    return out + "]";
+}
+
+function OpenTTDBenchBridge::BuildCompetitors(unused) {
+    /* Public figures only: an agent must not see a rival's internals, because a
+     * human player cannot. */
+    local out = "[";
+    local first = true;
+    for (local other = 0; other < 15; other++) {
+        local resolved = GSCompany.ResolveCompanyID(other);
+        if (resolved == GSCompany.COMPANY_INVALID) continue;
+        if (other == company_id) continue;
+        if (!first) out = out + ",";
+        first = false;
+        out = out + "{\"company_id\":" + other;
+        out = out + ",\"name\":\"" + Escape(GSCompany.GetName(resolved)) + "\"";
+        out = out + ",\"value\":" +
+              GSCompany.GetQuarterlyCompanyValue(resolved, GSCompany.CURRENT_QUARTER);
+        out = out + "}";
+    }
+    return out + "]";
+}
+
+function OpenTTDBenchBridge::BuildCargoTypes(unused) {
+    /* The cargo vocabulary of *this* game, so the harness maps labels to benchmark
+     * names from data rather than from an assumption about the base set. */
+    local out = "[";
+    local first = true;
+    local cargoes = GSCargoList();
+    for (local cargo = cargoes.Begin(); !cargoes.IsEnd(); cargo = cargoes.Next()) {
+        if (!first) out = out + ",";
+        first = false;
+        out = out + "{\"cargo_id\":" + cargo;
+        out = out + ",\"label\":\"" + Escape(GSCargo.GetCargoLabel(cargo)) + "\"";
+        out = out + ",\"freight\":" + Bool(GSCargo.IsFreight(cargo));
         out = out + "}";
     }
     return out + "]";
@@ -280,6 +616,7 @@ function OpenTTDBenchBridge::ExecuteBatch(batch) {
     /* GSCompanyMode makes every construction call below act as the benchmark's
      * company rather than as the (company-less) game script. */
     local mode = GSCompanyMode(company_id);
+    SelectInfrastructureTypes();
     local out = "{\"t\":\"results\",\"results\":[";
 
     for (local index = 0; index < batch.len(); index++) {
@@ -288,42 +625,246 @@ function OpenTTDBenchBridge::ExecuteBatch(batch) {
         local verb = ("action" in action) ? action.action : "";
         local ok = false;
         local message = "";
+        local created = "null";
 
-        switch (verb) {
-            case "BuildRoad":
-                ok = GSRoad.BuildRoad(TileOf(action.from), TileOf(action.to));
-                break;
-            case "BuildRail":
-                ok = GSRail.BuildRailTrack(TileOf(action.from), GSRail.RAILTRACK_NE_SW);
-                break;
-            case "TakeLoan":
-                ok = GSCompany.SetLoanAmount(GSCompany.GetLoanAmount() + action.amount);
-                break;
-            case "RepayLoan":
-                ok = GSCompany.SetLoanAmount(GSCompany.GetLoanAmount() - action.amount);
-                break;
-            case "RenameStation":
-                ok = GSBaseStation.SetName(action.station_id, action.name);
-                break;
-            case "Demolish":
-                ok = GSTile.DemolishTile(TileOf(action.from));
-                break;
-            case "SkipTurn":
-                ok = true;
-                break;
-            default:
-                /* Unimplemented verbs are reported honestly rather than silently
-                 * treated as successes -- the Python side records the rejection. */
-                message = "action not implemented by the bridge";
+        try {
+            local result = Perform(verb, action);
+            ok = result.ok;
+            message = result.message;
+            created = result.created;
+        } catch (exception) {
+            /* An exception here is a bug in the bridge, not a rejected action, and
+             * saying so is more useful than reporting a game refusal that did not
+             * happen. */
+            ok = false;
+            message = "bridge error: " + exception;
         }
 
         if (!ok && message == "") message = ErrorText();
-        out = out + "{\"index\":" + index + ",\"ok\":" + (ok ? "true" : "false") +
-              ",\"error\":\"" + Escape(message) + "\"}";
+        out = out + "{\"index\":" + index + ",\"ok\":" + Bool(ok) +
+              ",\"error\":\"" + Escape(message) + "\",\"created\":" + created + "}";
     }
 
     mode = null;  /* Leave company mode. */
     return out + "]}";
+}
+
+function OpenTTDBenchBridge::SelectInfrastructureTypes() {
+    /* Road and rail construction operate on a *currently selected* type, and the
+     * default selection is none -- so every road and rail call fails with
+     * ERR_PRECONDITION_FAILED until something chooses one. Nothing in the error
+     * says so, which makes this the single most expensive thing to rediscover.
+     *
+     * The first available type is chosen deterministically: in 1950 temperate that
+     * is plain road and conventional rail, and picking by list order keeps the
+     * choice reproducible rather than dependent on iteration mood. */
+    if (GSRoad.IsRoadTypeAvailable(GSRoad.ROADTYPE_ROAD)) {
+        GSRoad.SetCurrentRoadType(GSRoad.ROADTYPE_ROAD);
+    }
+    local rail_types = GSRailTypeList();
+    for (local rail = rail_types.Begin(); !rail_types.IsEnd(); rail = rail_types.Next()) {
+        if (GSRail.IsRailTypeAvailable(rail)) {
+            GSRail.SetCurrentRailType(rail);
+            break;
+        }
+    }
+}
+
+function OpenTTDBenchBridge::Result(ok, message, created) {
+    return { ok = ok, message = message, created = created };
+}
+
+function OpenTTDBenchBridge::Perform(verb, action) {
+    switch (verb) {
+        case "SkipTurn":
+            return Result(true, "", "null");
+
+        /* -- track and road ------------------------------------------- */
+        case "BuildRail": {
+            local from_tile = TileOf(action.from);
+            local to_tile = TileOf(action.to);
+            local through = MidpointTile(action.from, action.to);
+            return Result(GSRail.BuildRail(from_tile, through, to_tile), "", "null");
+        }
+        case "BuildRoad":
+            return Result(GSRoad.BuildRoad(TileOf(action.from), TileOf(action.to)), "", "null");
+
+        /* -- stations -------------------------------------------------- */
+        case "BuildStation":
+            return BuildStationOfKind(("kind" in action) ? action.kind : "TRUCK", action);
+        case "BuildAirport":
+            return BuildStationOfKind("AIRPORT", action);
+        case "BuildDock":
+            return BuildStationOfKind("DOCK", action);
+
+        /* -- depots ---------------------------------------------------- */
+        case "BuildDepot":
+            return BuildDepotOfMode(("mode" in action) ? action.mode : "ROAD", action);
+
+        /* -- structures ------------------------------------------------ */
+        case "BuildBridge": {
+            local from_tile = TileOf(action.from);
+            local to_tile = TileOf(action.to);
+            local vehicle_type = ModeVehicleType(("mode" in action) ? action.mode : "ROAD");
+            local bridges = GSBridgeList_Length(
+                GSMap.DistanceManhattan(from_tile, to_tile) + 1);
+            if (bridges.Count() == 0) {
+                return Result(false, "no bridge type spans that distance yet", "null");
+            }
+            return Result(
+                GSBridge.BuildBridge(vehicle_type, bridges.Begin(), from_tile, to_tile),
+                "", "null");
+        }
+        case "BuildTunnel": {
+            local vehicle_type = ModeVehicleType(("mode" in action) ? action.mode : "ROAD");
+            return Result(GSTunnel.BuildTunnel(vehicle_type, TileOf(action.from)), "", "null");
+        }
+        case "BuildSignal": {
+            local tile = TileOf(action.tile);
+            /* A signal needs the tile it faces; use the next tile along the track. */
+            local front = ("towards" in action) ? TileOf(action.towards) : tile + 1;
+            return Result(
+                GSRail.BuildSignal(tile, front, GSRail.SIGNALTYPE_NORMAL), "", "null");
+        }
+        case "Terraform": {
+            local tile = TileOf(action.tile);
+            local direction = ("direction" in action) ? action.direction : "UP";
+            local slope = GSTile.SLOPE_ELEVATED;
+            if (direction == "DOWN") {
+                return Result(GSTile.LowerTile(tile, slope), "", "null");
+            }
+            return Result(GSTile.RaiseTile(tile, slope), "", "null");
+        }
+        case "Demolish":
+            return Result(GSTile.DemolishTile(TileOf(TileField(action))), "", "null");
+
+        /* -- fleet ----------------------------------------------------- */
+        case "PurchaseVehicle":
+            return PurchaseVehicle(action);
+        case "SellVehicle":
+            return Result(GSVehicle.SellVehicle(action.vehicle_id), "", "null");
+        case "ModifyOrders":
+            return ModifyOrders(action);
+        case "SendVehicleToDepot":
+            return Result(GSVehicle.SendVehicleToDepot(action.vehicle_id), "", "null");
+        case "StartStopVehicle":
+            return Result(GSVehicle.StartStopVehicle(action.vehicle_id), "", "null");
+
+        /* -- admin and finance ----------------------------------------- */
+        case "RenameStation":
+            return Result(GSBaseStation.SetName(action.station_id, action.name), "", "null");
+        case "TakeLoan":
+            return Result(
+                GSCompany.SetLoanAmount(GSCompany.GetLoanAmount() + action.amount),
+                "", "null");
+        case "RepayLoan": {
+            local target = GSCompany.GetLoanAmount() - action.amount;
+            if (target < 0) target = 0;
+            return Result(GSCompany.SetLoanAmount(target), "", "null");
+        }
+    }
+    return Result(false, "the bridge does not implement action '" + verb + "'", "null");
+}
+
+function OpenTTDBenchBridge::TileField(action) {
+    /* Actions name their tile differently depending on shape; accept either rather
+     * than rejecting a well-formed action over a field name. */
+    if ("tile" in action) return action.tile;
+    if ("from" in action) return action.from;
+    return [0, 0];
+}
+
+function OpenTTDBenchBridge::BuildStationOfKind(kind, action) {
+    local tile = TileOf(TileField(action));
+    if (kind == "TRUCK" || kind == "BUS") {
+        local stop_type = (kind == "BUS") ? GSRoad.ROADVEHTYPE_BUS : GSRoad.ROADVEHTYPE_TRUCK;
+        local front = ("towards" in action) ? TileOf(action.towards) : NeighbourTile(tile);
+        local ok = GSRoad.BuildRoadStation(tile, front, stop_type, GSStation.STATION_NEW);
+        return Result(ok, "", CreatedStation(tile, ok));
+    }
+    if (kind == "RAIL") {
+        local ok = GSRail.BuildRailStation(
+            tile, GSRail.RAILTRACK_NE_SW,
+            ("platforms" in action) ? action.platforms : 1,
+            ("length" in action) ? action.length : 2,
+            GSStation.STATION_NEW);
+        return Result(ok, "", CreatedStation(tile, ok));
+    }
+    if (kind == "AIRPORT") {
+        local ok = GSAirport.BuildAirport(tile, GSAirport.AT_SMALL, GSStation.STATION_NEW);
+        return Result(ok, "", CreatedStation(tile, ok));
+    }
+    if (kind == "DOCK") {
+        local ok = GSMarine.BuildDock(tile, GSStation.STATION_NEW);
+        return Result(ok, "", CreatedStation(tile, ok));
+    }
+    return Result(false, "unknown station kind '" + kind + "'", "null");
+}
+
+function OpenTTDBenchBridge::CreatedStation(tile, ok) {
+    if (!ok) return "null";
+    return "{\"station_id\":" + GSStation.GetStationID(tile) + "}";
+}
+
+function OpenTTDBenchBridge::BuildDepotOfMode(mode, action) {
+    local tile = TileOf(TileField(action));
+    if (mode == "ROAD") {
+        local front = ("towards" in action) ? TileOf(action.towards) : NeighbourTile(tile);
+        return Result(GSRoad.BuildRoadDepot(tile, front), "", "null");
+    }
+    if (mode == "RAIL") {
+        local front = ("towards" in action) ? TileOf(action.towards) : NeighbourTile(tile);
+        return Result(GSRail.BuildRailDepot(tile, front), "", "null");
+    }
+    if (mode == "WATER") {
+        local front = ("towards" in action) ? TileOf(action.towards) : NeighbourTile(tile);
+        return Result(GSMarine.BuildWaterDepot(tile, front), "", "null");
+    }
+    return Result(false, "unknown depot mode '" + mode + "'", "null");
+}
+
+function OpenTTDBenchBridge::PurchaseVehicle(action) {
+    local depot = TileOf(TileField(action));
+    local engine = action.engine_id;
+    local vehicle = GSVehicle.BuildVehicle(depot, engine);
+    if (!GSVehicle.IsValidVehicle(vehicle)) {
+        return Result(false, "", "null");
+    }
+    if ("name" in action) GSVehicle.SetName(vehicle, action.name);
+    ApplyOrders(vehicle, action);
+    /* Started explicitly: a vehicle bought and left in the depot earns nothing, and
+     * silently leaving it stopped would look like a working purchase. */
+    GSVehicle.StartStopVehicle(vehicle);
+    return Result(true, "", "{\"vehicle_id\":" + vehicle + "}");
+}
+
+function OpenTTDBenchBridge::ModifyOrders(action) {
+    local vehicle = action.vehicle_id;
+    if (!GSVehicle.IsValidVehicle(vehicle)) {
+        return Result(false, "vehicle " + vehicle + " does not exist", "null");
+    }
+    /* Replace wholesale, matching the action's documented meaning. Removing from
+     * the end avoids re-indexing the orders still to be removed. */
+    local count = GSOrder.GetOrderCount(vehicle);
+    for (local index = count - 1; index >= 0; index--) {
+        GSOrder.RemoveOrder(vehicle, index);
+    }
+    ApplyOrders(vehicle, action);
+    return Result(true, "", "null");
+}
+
+function OpenTTDBenchBridge::ApplyOrders(vehicle, action) {
+    if (!("orders" in action)) return;
+    foreach (order in action.orders) {
+        local station = ("station_id" in order) ? order.station_id : -1;
+        if (station < 0) continue;
+        local tile = GSBaseStation.GetLocation(station);
+        local flags = GSOrder.OF_NONE;
+        if ("full_load" in order && order.full_load != 0) {
+            flags = GSOrder.OF_FULL_LOAD_ANY;
+        }
+        GSOrder.AppendOrder(vehicle, tile, flags);
+    }
 }
 
 /* ------------------------------------------------------------------ */
@@ -334,20 +875,68 @@ function OpenTTDBenchBridge::TileOf(pair) {
     return GSMap.GetTileIndex(pair[0], pair[1]);
 }
 
+function OpenTTDBenchBridge::MidpointTile(from_pair, to_pair) {
+    return GSMap.GetTileIndex(
+        (from_pair[0] + to_pair[0]) / 2,
+        (from_pair[1] + to_pair[1]) / 2);
+}
+
+function OpenTTDBenchBridge::NeighbourTile(tile) {
+    /* Road stops and depots need the tile they face. Prefer an existing road, then
+     * any buildable neighbour, so the common case works without the agent having
+     * to specify an orientation it cannot see. */
+    local x = GSMap.GetTileX(tile);
+    local y = GSMap.GetTileY(tile);
+    local candidates = [
+        GSMap.GetTileIndex(x + 1, y),
+        GSMap.GetTileIndex(x - 1, y),
+        GSMap.GetTileIndex(x, y + 1),
+        GSMap.GetTileIndex(x, y - 1)
+    ];
+    foreach (candidate in candidates) {
+        if (GSMap.IsValidTile(candidate) &&
+            GSRoad.IsRoadTile(candidate)) return candidate;
+    }
+    foreach (candidate in candidates) {
+        if (GSMap.IsValidTile(candidate) && GSTile.IsBuildable(candidate)) return candidate;
+    }
+    return candidates[0];
+}
+
+function OpenTTDBenchBridge::ModeVehicleType(mode) {
+    if (mode == "RAIL") return GSVehicle.VT_RAIL;
+    if (mode == "WATER") return GSVehicle.VT_WATER;
+    if (mode == "AIR") return GSVehicle.VT_AIR;
+    return GSVehicle.VT_ROAD;
+}
+
 function OpenTTDBenchBridge::ErrorText() {
     local error = GSError.GetLastError();
     if (error == GSError.ERR_NONE) return "";
     return GSError.GetLastErrorString();
 }
 
+function OpenTTDBenchBridge::Bool(value) {
+    return value ? "true" : "false";
+}
+
 function OpenTTDBenchBridge::Pad2(value) {
     return (value < 10) ? ("0" + value) : ("" + value);
+}
+
+function OpenTTDBenchBridge::StringArray(items) {
+    local out = "[";
+    for (local index = 0; index < items.len(); index++) {
+        if (index > 0) out = out + ",";
+        out = out + "\"" + Escape(items[index]) + "\"";
+    }
+    return out + "]";
 }
 
 function OpenTTDBenchBridge::Escape(text) {
     if (text == null) return "";
     local out = "";
-    foreach (character in text) {
+    foreach (character in "" + text) {
         if (character == '"') out = out + "\\\"";
         else if (character == '\\') out = out + "\\\\";
         else if (character == '\n') out = out + " ";
@@ -364,8 +953,10 @@ function OpenTTDBenchBridge::ParseCommand(text) {
      * error rather than guessed at. */
     local command = {};
     command.cmd <- ExtractString(text, "cmd");
-    local days = ExtractNumber(text, "days");
-    if (days != null) command.days <- days;
+    foreach (key in ["days", "y0", "rows"]) {
+        local value = ExtractNumber(text, key);
+        if (value != null) command[key] <- value;
+    }
     if (text.find("\"batch\"") != null) command.batch <- ParseBatch(text);
     return command;
 }
@@ -406,8 +997,8 @@ function OpenTTDBenchBridge::ExtractNumber(text, key) {
 }
 
 function OpenTTDBenchBridge::ParseBatch(text) {
-    /* The Python side sends one action per element with a flat shape, so the batch
-     * is split on top-level braces inside the "batch" array. */
+    /* The Python side sends one action per element, so the batch is split on
+     * top-level braces inside the "batch" array. */
     local batch = [];
     local at = text.find("\"batch\"");
     if (at == null) return batch;
@@ -438,19 +1029,58 @@ function OpenTTDBenchBridge::ParseBatch(text) {
 function OpenTTDBenchBridge::ParseAction(text) {
     local action = {};
     action.action <- ExtractString(text, "action");
-    local amount = ExtractNumber(text, "amount");
-    if (amount != null) action.amount <- amount;
-    local station = ExtractNumber(text, "station_id");
-    if (station != null) action.station_id <- station;
-    local name = ExtractString(text, "name");
-    if (name != "") action.name <- name;
-    local from_tile = ExtractPair(text, "from");
-    if (from_tile != null) action.from <- from_tile;
-    local to_tile = ExtractPair(text, "to");
-    if (to_tile != null) action.to <- to_tile;
-    local tile = ExtractPair(text, "tile");
-    if (tile != null) action.tile <- tile;
+    foreach (key in ["amount", "station_id", "vehicle_id", "engine_id", "count",
+                     "platforms", "length", "full_load"]) {
+        local value = ExtractNumber(text, key);
+        if (value != null) action[key] <- value;
+    }
+    foreach (key in ["name", "kind", "mode", "direction"]) {
+        local value = ExtractString(text, key);
+        if (value != "") action[key] <- value;
+    }
+    foreach (key in ["from", "to", "tile", "towards"]) {
+        local pair = ExtractPair(text, key);
+        if (pair != null) action[key] <- pair;
+    }
+    local orders = ParseOrders(text);
+    if (orders != null) action.orders <- orders;
     return action;
+}
+
+function OpenTTDBenchBridge::ParseOrders(text) {
+    /* Orders are the one nested structure in the action grammar, so they get their
+     * own scan rather than being folded into the flat field extraction. */
+    local at = text.find("\"orders\"");
+    if (at == null) return null;
+    local open = text.find("[", at);
+    if (open == null) return null;
+
+    local orders = [];
+    local index = open;
+    local depth = 0;
+    local start = -1;
+    while (index < text.len()) {
+        local character = text[index];
+        if (character == '{') {
+            if (depth == 0) start = index;
+            depth = depth + 1;
+        } else if (character == '}') {
+            depth = depth - 1;
+            if (depth == 0 && start >= 0) {
+                local body = text.slice(start, index + 1);
+                local order = {};
+                local station = ExtractNumber(body, "station_id");
+                if (station != null) order.station_id <- station;
+                if (body.find("FULL_LOAD") != null) order.full_load <- 1;
+                orders.push(order);
+                start = -1;
+            }
+        } else if (character == ']' && depth == 0) {
+            break;
+        }
+        index = index + 1;
+    }
+    return orders;
 }
 
 function OpenTTDBenchBridge::ExtractPair(text, key) {

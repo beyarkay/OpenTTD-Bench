@@ -156,11 +156,38 @@ benchmark/
   replay/            reader, reconstruction/verification, static viewer
   dashboard/         per-run report, cross-run leaderboard, charts, CSS
   openttd/game/      the GameScript bridge (Squirrel)
+  openttd/ai/        the seat AI, which exists only to found a company
   docs/              protocol, reproducibility, scoring, versioning, and more
 configs/             ready-made run configurations
 scripts/             fetch_openttd.sh, documentation generation
 tests/               determinism, providers, actions, metrics, runner, replay, reporting
 ```
+
+## Continuous integration
+
+`.github/workflows/ci.yml` runs six jobs on every push and pull request. Three of
+them run the benchmark for real rather than only importing it:
+
+| Job | What it actually does |
+|---|---|
+| `tests` | The suite on Python 3.11, 3.12 and 3.13, plus an import check with nothing installed |
+| `scripted-episode` | A full pipeline run driven by `configs/ci-mock.json`, whose script deliberately contains an invalid action and an unparseable reply, then asserts both were recorded with explanations |
+| `reproducibility` | A three-seed heuristic run, replayed bit-for-bit, then repeated in a fresh process and compared digest by digest |
+| `live-openttd` | Downloads the pinned OpenTTD release and runs a real episode against the actual game, including the live bridge tests |
+| `live-llm` | Three turns against a real Anthropic model, asserting tokens were spent and replies parsed. Skipped automatically without an `ANTHROPIC_API_KEY` secret, so it never blocks outside contributors |
+| `docs` | Generated reference tables are current, schemas are valid, internal links resolve |
+
+The provider HTTP path — response parsing, usage and cost, refusals, retries, and
+a whole episode driven over HTTP — is covered by `tests/test_provider_http.py`
+against a local stand-in server, so it runs without credentials. What that cannot
+prove, and what a real key adds, is set out in
+[providers.md](benchmark/docs/providers.md).
+
+`scripts/check_run.py` is the shared assertion: it checks a finished run against
+the guarantees the benchmark makes — six artefacts per turn, every rejection
+explained, replay records aligned with turns, no aggregate without its sample
+size, no metric missing, a self-contained report. "Exited zero" is not evidence
+that a run recorded anything useful.
 
 ## Development
 
@@ -168,6 +195,10 @@ tests/               determinism, providers, actions, metrics, runner, replay, r
 python -m pip install pytest        # the only development dependency
 python -m pytest tests -q
 python scripts/generate_reference_docs.py --check
+
+# The live OpenTTD test: launches a real server and simulates a month (~1 minute).
+scripts/fetch_openttd.sh
+OPENTTD_BENCH_LIVE=1 python -m pytest tests/test_openttd.py -q
 ```
 
 The benchmark itself has **no third-party runtime dependencies** — which is why
@@ -178,10 +209,27 @@ with nothing installed.
 ## Status
 
 The reference simulator (`sim`) is complete and is what the reproducibility claims
-are made about. The real-OpenTTD adapter is a **preview**: the headless server,
-admin-port protocol and configuration are verified against a live 14.1 build, but
-the GameScript bridge's state extraction and action execution are not yet verified
-end-to-end, so `OpenTTDEnvironment.reset` refuses to run without `allow_preview`.
-Producing numbers that looked comparable with `sim` results but were not would be
-worse than refusing. The verification table is in
+are made about.
+
+The real-OpenTTD adapter now **closes the loop against a live 14.1 build**: the
+GameScript bridge loads, all ten state sections extract cleanly, terrain pages and
+caches, and all 20 actions reach the game — a verified run builds two truck
+stations and a depot, lays road, buys a truck with orders, renames, terraforms,
+demolishes, and advances a month with the vehicle moving. `tests/test_openttd.py`
+runs that episode against a real server (`OPENTTD_BENCH_LIVE=1`).
+
+It is still marked **preview** and still refuses to run without `allow_preview`,
+for two reasons that are not bugs:
+
+- **Speed.** OpenTTD runs in real time — measured at 2.00 seconds per simulated
+  day, which is the game's designed rate (74 ticks/day), not a slow machine. A
+  96-turn episode therefore takes over an hour before any model latency. The
+  simulator runs the same episode in under a second. See
+  [openttd-setup.md](benchmark/docs/openttd-setup.md) for a measured lead on
+  running it uncapped.
+- **Determinism.** Reproducibility there is only ever "same binary, same platform",
+  and savegames are not portable, so resume cannot work.
+
+Those are exactly why the reference simulator exists. Full verification table and
+the four traps that cost the most time are in
 [openttd-setup.md](benchmark/docs/openttd-setup.md).

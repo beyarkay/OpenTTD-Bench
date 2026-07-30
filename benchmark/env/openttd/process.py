@@ -29,8 +29,12 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
 
-#: The ``ini_version`` OpenTTD 14.x writes. Must be present in secrets.cfg.
-SECRETS_INI_VERSION = 7
+#: The ``ini_version`` OpenTTD 14.x writes. Must be present in **both**
+#: openttd.cfg and secrets.cfg -- see the module docstring for why.
+CONFIG_INI_VERSION = 7
+
+#: Retained name for the same value; the version block is not secrets-specific.
+SECRETS_INI_VERSION = CONFIG_INI_VERSION
 
 DEFAULT_GAME_PORT = 3979
 DEFAULT_ADMIN_PORT = 3977
@@ -65,8 +69,24 @@ class ServerConfig:
     extra_settings: dict[str, dict[str, Any]] = field(default_factory=dict)
     #: Directory holding the GameScript to install, e.g. the bench bridge.
     gamescript_source: Path | None = None
+    #: The GameScript's registered name. This is the key OpenTTD matches in the
+    #: ``[game_scripts]`` config section, and it must contain no spaces: the ini
+    #: reader truncates the key at the first space and then reports the script as
+    #: "no longer found" with no further explanation.
+    gamescript_name: str = "OpenTTD-Bench-Bridge"
+    #: Settings passed to the GameScript, as OpenTTD's ``key=value,key=value``.
+    gamescript_settings: dict[str, Any] = field(default_factory=dict)
+    #: Directory holding the seat AI, which exists only to found the company the
+    #: bridge acts as. See ``benchmark/openttd/ai/openttd_bench_seat/info.nut``.
+    seat_ai_source: Path | None = None
+    seat_ai_name: str = "OpenTTD-Bench-Seat"
     #: Number of built-in AI opponents to start.
     ai_opponents: int = 0
+    #: OpenTTD ``-d`` debug levels, e.g. ``{"script": 4}``. Script debugging is on
+    #: by default because it is the only way a Squirrel exception in the bridge
+    #: becomes visible: without it a crashed GameScript looks identical to a slow
+    #: one -- the harness simply waits for a reply that will never come.
+    debug_levels: dict[str, int] = field(default_factory=lambda: {"script": 4})
     startup_timeout: float = 120.0
 
     def to_dict(self) -> dict[str, Any]:
@@ -80,6 +100,10 @@ class ServerConfig:
             "map_size_y": self.map_size_y,
             "landscape": self.landscape,
             "ai_opponents": self.ai_opponents,
+            "debug_levels": dict(self.debug_levels),
+            "gamescript_name": self.gamescript_name,
+            "gamescript_settings": dict(self.gamescript_settings),
+            "seat_ai_name": self.seat_ai_name,
             "extra_settings": self.extra_settings,
         }
 
@@ -127,6 +151,23 @@ class OpenTTDServer:
                 "max_no_competitors": self.config.ai_opponents,
             },
             "gui": {"autosave": "off"},
+            # A GameScript only runs if it is *selected*, and selection lives here
+            # rather than in any command-line flag. Copying the script into game/
+            # makes it available; this line makes it run.
+            "game_scripts": {
+                self.config.gamescript_name: ",".join(
+                    f"{key}={value}"
+                    for key, value in sorted(self.config.gamescript_settings.items())
+                )
+            },
+            # ai_in_multiplayer must be on or the seat AI cannot start on a
+            # dedicated server, and with no AI there is no company to build as.
+            "ai": {"ai_in_multiplayer": "true"},
+            # Required, and not only in secrets.cfg: without a version block here
+            # OpenTTD treats the whole configuration as pre-split legacy format and
+            # ignores secrets.cfg outright, so the admin password never registers
+            # and the listener never opens.
+            "version": {"ini_version": CONFIG_INI_VERSION},
         }
         for section, values in self.config.extra_settings.items():
             settings.setdefault(section, {}).update(values)
@@ -139,12 +180,14 @@ class OpenTTDServer:
             self.work_dir / "secrets.cfg",
             {
                 "network": {"admin_password": self.config.admin_password},
-                "version": {"ini_version": SECRETS_INI_VERSION},
+                "version": {"ini_version": CONFIG_INI_VERSION},
             },
         )
 
         if self.config.gamescript_source:
-            self.install_gamescript(self.config.gamescript_source)
+            self.install_script(self.config.gamescript_source, "game")
+        if self.config.seat_ai_source:
+            self.install_script(self.config.seat_ai_source, "ai")
 
     @staticmethod
     def _write_ini(path: Path, sections: dict[str, dict[str, Any]]) -> None:
@@ -156,12 +199,17 @@ class OpenTTDServer:
             lines.append("")
         path.write_text("\n".join(lines), encoding="utf-8")
 
-    def install_gamescript(self, source: Path) -> Path:
-        """Copy a GameScript into the server's ``game/`` directory."""
+    def install_script(self, source: Path, kind: str) -> Path:
+        """Copy a GameScript or AI into the server's ``game/`` or ``ai/``.
+
+        Copied rather than symlinked: OpenTTD scans these directories at startup and
+        a dangling link in a reused working directory fails in a way that looks like
+        a script bug rather than a setup problem.
+        """
         source = Path(source)
         if not source.is_dir():
-            raise OpenTTDLaunchError(f"GameScript source {source} is not a directory")
-        destination = self.work_dir / "game" / source.name
+            raise OpenTTDLaunchError(f"script source {source} is not a directory")
+        destination = self.work_dir / kind / source.name
         if destination.exists():
             shutil.rmtree(destination)
         destination.parent.mkdir(parents=True, exist_ok=True)
@@ -179,6 +227,17 @@ class OpenTTDServer:
                 "Run scripts/fetch_openttd.sh to download a pinned release."
             )
 
+        # A server already listening on our admin port is somebody else's game: the
+        # harness would connect, drive it, and report results for a world it did
+        # not create. Refuse rather than silently measure the wrong thing.
+        if self.admin_port_is_open():
+            raise OpenTTDLaunchError(
+                f"something is already listening on admin port {self.config.admin_port}. "
+                "That is usually a server left over from an earlier run; stop it, or set a "
+                "different admin_port. Attaching to it would produce results for a world "
+                "this run did not generate."
+            )
+
         self.write_config()
         command = [
             str(binary),
@@ -188,6 +247,14 @@ class OpenTTDServer:
             "-x",                                    # never write config back
             "-c", str(self.work_dir / "openttd.cfg"),
         ]
+        if self.config.debug_levels:
+            command += [
+                "-d",
+                ",".join(
+                    f"{name}={level}"
+                    for name, level in sorted(self.config.debug_levels.items())
+                ),
+            ]
 
         with self.log_path.open("wb") as log:
             self._process = subprocess.Popen(
@@ -213,6 +280,24 @@ class OpenTTDServer:
                 "[version] ini_version block.\n"
                 f"Last log lines:\n{tail}"
             )
+
+        self.start_seat_ai()
+
+    def start_seat_ai(self) -> None:
+        """Found the company the GameScript bridge will act as.
+
+        A dedicated server has no companies until a client joins or an AI starts,
+        and nothing in the GameScript API founds one -- so without this the bridge
+        loads, answers, and fails every construction call with an invalid company.
+        """
+        if not self.config.seat_ai_source:
+            return
+        self.console(f"start_ai {self.config.seat_ai_name}")
+
+    def admin_port_is_open(self) -> bool:
+        with socket.socket() as probe:
+            probe.settimeout(1.0)
+            return probe.connect_ex(("127.0.0.1", self.config.admin_port)) == 0
 
     def wait_for_admin_port(self, *, timeout: float = 120.0, interval: float = 0.5) -> bool:
         deadline = time.monotonic() + timeout

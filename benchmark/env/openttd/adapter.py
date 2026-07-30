@@ -29,21 +29,26 @@ GameScript is the whole bridge: no AI script, no second channel, no patched bina
 from __future__ import annotations
 
 import json
+import time
 from typing import Any
 
 from ...core.jsonio import dumps
 from ...version import OPENTTD_PINNED_VERSION, PROTOCOL_VERSION
+from ..actions import ACTION_NAMES
 from ..base import ActionOutcome, Environment, EnvironmentError_, TurnReport
 from .admin_client import AdminClient
 from .admin_protocol import UpdateFrequency, UpdateType
 from .process import OpenTTDServer, ServerConfig, discover_binary
+from .vocabulary import TERRAIN_CODE_TO_NAME, cargo_id, cargo_map, vehicle_kind
 
 #: Actions the GameScript bridge currently implements. Anything else is rejected
 #: with an explanation rather than silently dropped, so a run against this
 #: environment never reports an action as done when it was not.
-BRIDGE_ACTIONS: frozenset[str] = frozenset(
-    {"BuildRoad", "BuildRail", "TakeLoan", "RepayLoan", "RenameStation", "Demolish", "SkipTurn"}
-)
+BRIDGE_ACTIONS: frozenset[str] = frozenset(ACTION_NAMES)
+
+#: Terrain rows fetched per request. Bounded so one reply stays a handful of
+#: chunks; the grid is reassembled and cached on this side.
+TERRAIN_PAGE_ROWS = 24
 
 
 class OpenTTDEnvironment(Environment):
@@ -56,6 +61,11 @@ class OpenTTDEnvironment(Environment):
     #: unverified loop would undermine every comparison in the report.
     allow_preview: bool = False
 
+    #: OpenTTD savegames are not portable across builds, so a checkpoint could not
+    #: honestly promise a resumable episode. The runner skips checkpointing rather
+    #: than failing the run.
+    supports_checkpointing: bool = False
+
     def __init__(self, **options: Any) -> None:
         self.options = options
         self.allow_preview = bool(options.get("allow_preview", False))
@@ -66,6 +76,12 @@ class OpenTTDEnvironment(Environment):
         self._days_per_turn = 30
         self._date = "1950-01-01"
         self._state: dict[str, Any] = {}
+        self._terrain: list[str] = []
+        #: Set when an accepted action has changed the world since the last state
+        #: fetch. The validator re-reads the observation after every accepted
+        #: mutating action, so serving a stale one would judge later actions in a
+        #: turn against a world that no longer exists.
+        self._state_is_stale = False
         self._events: list[dict[str, Any]] = []
         self._done = False
         self._termination_reason = ""
@@ -120,6 +136,12 @@ class OpenTTDEnvironment(Environment):
             / "openttd"
             / "game"
             / "openttd_bench",
+            gamescript_settings={"company_id": 0, "log_level": 2},
+            # The seat AI founds the company the bridge acts as; see its info.nut.
+            seat_ai_source=Path(__file__).resolve().parents[2]
+            / "openttd"
+            / "ai"
+            / "openttd_bench_seat",
         )
 
         self._server = OpenTTDServer(config)
@@ -133,25 +155,65 @@ class OpenTTDEnvironment(Environment):
         self._client.connect()
         self._client.subscribe(UpdateType.GAMESCRIPT, UpdateFrequency.AUTOMATIC)
         self._client.subscribe(UpdateType.COMPANY_ECONOMY, UpdateFrequency.MONTHLY)
+        self._ensure_company(config)
 
         # The bridge announces itself once loaded; without that the first state
         # request would race the script's startup.
         self._await_bridge()
         self._state = self._request_state()
+        self._terrain = self._request_terrain()
         return self.observe()
 
-    def _await_bridge(self, *, timeout: float = 60.0) -> None:
+    def _ensure_company(self, config: ServerConfig, *, attempts: int = 6) -> None:
+        """Make sure the company the bridge acts as actually exists.
+
+        The seat AI is started by writing to the server's stdin, which races the
+        game's own startup: the command is sometimes accepted and sometimes
+        silently dropped. Rather than sleeping and hoping, check over rcon and
+        re-issue until a company appears -- an episode played against a
+        non-existent company fails every single build, which is a slow and
+        confusing way to discover a setup problem.
+        """
         assert self._client is not None
-        payloads = self._client.collect_gamescript(
-            timeout=timeout, is_complete=lambda seen: any('"ready"' in item for item in seen)
+        for attempt in range(attempts):
+            listing = self._client.rcon("companies")
+            if any("Company Name" in line for line in listing):
+                return
+            self._client.rcon(f"start_ai {config.seat_ai_name}")
+            time.sleep(1.0 + attempt)
+        raise EnvironmentError_(
+            f"no company exists after {attempts} attempts to start the seat AI "
+            f"{config.seat_ai_name!r}. Without a company the GameScript bridge can read "
+            "state but cannot build anything.\n"
+            f"Server log:\n{self._server.read_log(lines=20) if self._server else ''}"
         )
-        if not any('"ready"' in item for item in payloads):
-            log = self._server.read_log(lines=20) if self._server else ""
-            raise EnvironmentError_(
-                "the OpenTTD-Bench GameScript did not report ready. Check that the script is "
-                f"installed in {self._server.work_dir / 'game' if self._server else '?'} and "
-                f"that a GameScript is enabled.\nServer log:\n{log}"
-            )
+
+    def _await_bridge(self, *, attempts: int = 6, timeout: float = 20.0) -> None:
+        """Wait until the GameScript bridge answers.
+
+        Implemented as ping/pong rather than by waiting for the bridge's "ready"
+        announcement. The announcement is still useful as a log line, but relying
+        on it makes startup depend on the script's re-announcement cadence, which
+        is measured in game ticks and therefore in wall time that varies with game
+        speed. Asking a question and waiting for the answer depends on nothing.
+        """
+        assert self._client is not None
+        last_error = ""
+        for attempt in range(attempts):
+            try:
+                self._send({"cmd": "ping"})
+                self._collect("pong", timeout=timeout)
+                return
+            except EnvironmentError_ as error:
+                last_error = str(error)
+        log = self._server.read_log(lines=25) if self._server else ""
+        raise EnvironmentError_(
+            f"the OpenTTD-Bench GameScript did not answer a ping after {attempts} attempts "
+            f"({last_error}).\nCheck that the script is installed in "
+            f"{self._server.work_dir / 'game' if self._server else '?'} and that "
+            "[game_scripts] in openttd.cfg names it exactly.\n"
+            f"Server log:\n{log}"
+        )
 
     def close(self) -> None:
         if self._client is not None:
@@ -181,18 +243,27 @@ class OpenTTDEnvironment(Environment):
         self._client.send_gamescript_chunked(dumps(command))
 
     def _collect(self, expected: str, *, timeout: float = 60.0) -> dict[str, Any]:
-        """Read chunked GameScript output and reassemble one reply."""
+        """Read chunked GameScript output and reassemble one reply.
+
+        Assembly happens inside the client's ``is_complete`` callback rather than
+        after it returns, and that is not a style choice: ``collect_gamescript``
+        only returns on its own when the socket falls quiet, so with the bridge
+        announcing itself every second, every call would otherwise block for its
+        full timeout. Turning a 50ms round trip into a 60s one made the whole
+        environment look broken.
+        """
         if self._client is None:
             raise EnvironmentError_("not connected to an OpenTTD server")
 
         chunks: dict[int, str] = {}
-        total: int | None = None
-        import time
+        seen = 0
+        message: dict[str, Any] | None = None
 
-        deadline = time.monotonic() + timeout
-        while time.monotonic() < deadline:
-            packets = self._client.collect_gamescript(timeout=deadline - time.monotonic())
-            for payload in packets:
+        def assemble(payloads: list[str]) -> bool:
+            nonlocal chunks, seen, message
+            while seen < len(payloads):
+                payload = payloads[seen]
+                seen += 1
                 try:
                     parsed = json.loads(payload)
                 except json.JSONDecodeError:
@@ -201,44 +272,182 @@ class OpenTTDEnvironment(Environment):
                     continue
                 total = int(parsed.get("n", 1))
                 chunks[int(parsed.get("i", 0))] = str(parsed.get("d", ""))
-                if total is not None and len(chunks) >= total:
-                    assembled = "".join(chunks[index] for index in sorted(chunks))
-                    try:
-                        message = json.loads(assembled)
-                    except json.JSONDecodeError as error:
-                        raise EnvironmentError_(
-                            f"the bridge sent malformed JSON: {error}"
-                        ) from None
-                    if message.get("t") == expected:
-                        return message
-                    chunks, total = {}, None
-        raise EnvironmentError_(f"timed out waiting for a {expected!r} reply from the bridge")
+                if len(chunks) < total:
+                    continue
+                assembled = "".join(chunks[index] for index in sorted(chunks))
+                chunks = {}
+                try:
+                    candidate = json.loads(assembled)
+                except json.JSONDecodeError as error:
+                    raise EnvironmentError_(
+                        f"the bridge sent malformed JSON: {error}"
+                    ) from None
+                if candidate.get("t") == expected:
+                    message = candidate
+                    return True
+            return False
+
+        self._client.collect_gamescript(timeout=timeout, is_complete=assemble)
+        if message is None:
+            raise EnvironmentError_(
+                f"timed out after {timeout:.0f}s waiting for a {expected!r} reply from "
+                "the bridge"
+            )
+        return message
 
     def _request_state(self) -> dict[str, Any]:
         self._send({"cmd": "state"})
         state = self._collect("state")
         if state.get("error"):
             raise EnvironmentError_(f"the bridge could not read game state: {state['error']}")
+        failures = state.get("failures") or []
+        if failures:
+            # A partially extracted observation is worse than none: the agent would
+            # plan against a world that is missing whichever section broke.
+            raise EnvironmentError_(
+                "the bridge failed to extract part of the game state, so the "
+                "observation would be incomplete: " + "; ".join(str(f) for f in failures)
+            )
         self._date = str(state.get("date", self._date))
         return state
+
+    def _request_terrain(self) -> list[str]:
+        """Fetch the terrain grid, one band of rows at a time.
+
+        Paged because a 256x256 grid is far larger than one admin payload, and
+        cached because terrain only changes when the agent terraforms -- paying for
+        it every turn would dominate the wall time of an episode.
+        """
+        rows: dict[int, str] = {}
+        height = None
+        next_row = 0
+        while height is None or next_row < height:
+            self._send({"cmd": "terrain", "y0": next_row, "rows": TERRAIN_PAGE_ROWS})
+            page = self._collect("terrain")
+            height = int(page.get("height", 0))
+            page_rows = page.get("rows") or []
+            if not page_rows:
+                break
+            for offset, row in enumerate(page_rows):
+                rows[int(page.get("y0", 0)) + offset] = str(row)
+            next_row = int(page.get("y0", 0)) + len(page_rows)
+        return [rows[index] for index in sorted(rows)]
 
     # ==================================================================
     # Environment interface
     # ==================================================================
 
     def observe(self) -> dict[str, Any]:
-        state = dict(self._state)
-        state.update(
-            {
-                "protocol_version": PROTOCOL_VERSION,
-                "turn": self._turn,
-                "turns_remaining": max(0, self._total_turns() - self._turn),
-                "days_per_turn": self._days_per_turn,
-                "goal": getattr(self._scenario, "goal", ""),
-                "recent_events": [event["message"] for event in self._events[-12:]],
-            }
-        )
-        return state
+        """The observation, in the benchmark's vocabulary rather than OpenTTD's.
+
+        Translation happens here rather than in the bridge so that the prompt, the
+        action schema and the metrics see exactly the same field names and cargo
+        identifiers whichever environment produced them -- which is the whole point
+        of the environment seam.
+        """
+        if self._state_is_stale:
+            self._state = self._request_state()
+            self._state_is_stale = False
+        state = self._state
+        finance = state.get("finance") or {}
+        raw_map = state.get("map") or {}
+        income = int(finance.get("income", 0) or 0)
+        expenses = int(finance.get("expenses", 0) or 0)
+
+        return {
+            "protocol_version": PROTOCOL_VERSION,
+            "turn": self._turn,
+            "turns_remaining": max(0, self._total_turns() - self._turn),
+            "date": self._date,
+            "days_per_turn": self._days_per_turn,
+            "cash": int(finance.get("cash", 0) or 0),
+            "loan": int(finance.get("loan", 0) or 0),
+            "max_loan": int(finance.get("max_loan", 0) or 0),
+            "company_value": int(finance.get("company_value", 0) or 0),
+            "net_worth": int(finance.get("cash", 0) or 0) - int(finance.get("loan", 0) or 0),
+            "revenue_last_turn": income,
+            "costs_last_turn": expenses,
+            "profit_last_turn": income - expenses,
+            "map": {
+                "width": int(raw_map.get("width", 0)),
+                "height": int(raw_map.get("height", 0)),
+                "terrain": list(self._terrain),
+                "terrain_codes": dict(TERRAIN_CODE_TO_NAME),
+            },
+            "goal": getattr(self._scenario, "goal", ""),
+            "vehicles": [self._vehicle_view(v) for v in state.get("vehicles") or []],
+            "stations": [self._station_view(s) for s in state.get("stations") or []],
+            "depots": list(state.get("depots") or []),
+            "industries": [self._industry_view(i) for i in state.get("industries") or []],
+            "towns": list(state.get("towns") or []),
+            "competitors": list(state.get("competitors") or []),
+            "available_engines": [self._engine_view(e) for e in state.get("engines") or []],
+            "terrain_legend": dict(TERRAIN_CODE_TO_NAME),
+            "recent_events": [event["message"] for event in self._events[-12:]],
+        }
+
+    @staticmethod
+    def _vehicle_view(vehicle: dict[str, Any]) -> dict[str, Any]:
+        cargo = cargo_map(vehicle.get("cargo"))
+        carried = next(iter(cargo), "")
+        return {
+            "vehicle_id": vehicle.get("vehicle_id"),
+            "name": vehicle.get("name", ""),
+            "kind": vehicle_kind(vehicle.get("type", 1), carried),
+            "engine_id": vehicle.get("engine"),
+            "tile": vehicle.get("tile"),
+            "age_years": round(float(vehicle.get("age_days", 0)) / 365.0, 3),
+            "reliability": vehicle.get("reliability"),
+            "max_speed": vehicle.get("max_speed"),
+            "current_speed": vehicle.get("current_speed"),
+            "profit_this_year": vehicle.get("profit_this_year"),
+            "profit_last_year": vehicle.get("profit_last_year"),
+            "in_depot": bool(vehicle.get("in_depot")),
+            "stopped": bool(vehicle.get("stopped")),
+            "cargo": cargo,
+            "orders": vehicle.get("orders") or [],
+        }
+
+    @staticmethod
+    def _station_view(station: dict[str, Any]) -> dict[str, Any]:
+        return {
+            "station_id": station.get("station_id"),
+            "name": station.get("name", ""),
+            "tile": station.get("tile"),
+            "waiting": cargo_map(station.get("waiting")),
+            # OpenTTD rates 0..255; the benchmark's vocabulary is 0..1 everywhere.
+            "ratings": {
+                cargo: round(int(value) / 255.0, 4)
+                for cargo, value in cargo_map(station.get("ratings")).items()
+            },
+        }
+
+    @staticmethod
+    def _industry_view(industry: dict[str, Any]) -> dict[str, Any]:
+        return {
+            "industry_id": industry.get("industry_id"),
+            "name": industry.get("name", ""),
+            "tile": industry.get("tile"),
+            "produces": {
+                cargo_id(label): value
+                for label, value in (industry.get("produces") or {}).items()
+            },
+            "accepts": [cargo_id(label) for label in industry.get("accepts") or []],
+        }
+
+    @staticmethod
+    def _engine_view(engine: dict[str, Any]) -> dict[str, Any]:
+        return {
+            "engine_id": engine.get("engine_id"),
+            "name": engine.get("name", ""),
+            "mode": engine.get("mode"),
+            "cargo": cargo_id(engine.get("cargo", "")),
+            "capacity": engine.get("capacity"),
+            "max_speed": engine.get("max_speed"),
+            "cost": engine.get("cost"),
+            "running_cost": engine.get("running_cost"),
+            "reliability": engine.get("reliability"),
+        }
 
     def apply(self, action: dict[str, Any]) -> ActionOutcome:
         name = action.get("action", "")
@@ -254,7 +463,14 @@ class OpenTTDEnvironment(Environment):
             return ActionOutcome.rejected("the bridge returned no result for this action")
         first = results[0]
         if first.get("ok"):
-            return ActionOutcome.accepted()
+            # Terraforming changes the terrain grid the observation carries, and
+            # nothing else does, so only that action pays for a re-fetch.
+            if name == "Terraform":
+                self._terrain = self._request_terrain()
+            if name != "SkipTurn":
+                self._state_is_stale = True
+            created = first.get("created") or {}
+            return ActionOutcome.accepted(**{str(k): v for k, v in created.items()})
         return ActionOutcome.rejected(str(first.get("error") or "the game rejected this action"))
 
     def advance(self) -> TurnReport:
@@ -265,6 +481,7 @@ class OpenTTDEnvironment(Environment):
         self._collect("advanced", timeout=300.0)
         self._turn += 1
         self._state = self._request_state()
+        self._state_is_stale = False
 
         if self._turn >= self._total_turns():
             self._done = True

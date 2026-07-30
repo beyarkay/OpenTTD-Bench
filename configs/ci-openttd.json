@@ -1,0 +1,16 @@
+{
+  "run_name": "ci-openttd",
+  "environment": "openttd",
+  "environment_options": {
+    "allow_preview": true,
+    "work_dir": "/tmp/openttd-bench/ci"
+  },
+  "provider": { "name": "heuristic", "model": "heuristic-v1" },
+  "inference": { "thinking": "none", "max_output_tokens": 4096 },
+  "agent": { "memory_mode": "stateful", "memory_budget_tokens": "16k" },
+  "scenarios": ["startup_classic"],
+  "seeds": [7],
+  "max_turns": 2,
+  "resume": false,
+  "output_dir": "results"
+}
