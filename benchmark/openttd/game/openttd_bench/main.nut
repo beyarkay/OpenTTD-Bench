@@ -44,7 +44,8 @@ const MAX_OPS_PER_TICK = 6;     // Bounded work per tick so the server stays res
 const READY_REPEAT_TICKS = 10;  // Re-announce readiness until the harness answers.
 const MAX_TERRAIN_ROWS = 24;    // Rows per terrain reply; bounds one payload.
 const MAX_DEMOLISH_TILES = 400; // Tiles one Demolish may clear; bounds a careless rectangle.
-const PATHFINDER_STEPS = 8000;  // A* iterations before ConnectRoad gives up.
+const PATHFINDER_STEPS_PER_SLICE = 500;  // A* iterations per FindPath call.
+const PATHFINDER_SLICES = 60;            // Slices before ConnectRoad gives up.
 
 /* OpenTTD's own road pathfinder, fetched by scripts/fetch_script_libraries.py.
  *
@@ -207,6 +208,14 @@ function OpenTTDBenchBridge::Dispatch(command) {
                 ("y0" in command) ? command.y0 : 0,
                 ("rows" in command) ? command.rows : MAX_TERRAIN_ROWS
             ));
+            break;
+        /* What does the game think is produced and accepted around a tile?
+         * Answers "is this station really in an industry's catchment" directly
+         * instead of inferring it from distance -- which is how a station named
+         * after a coal mine turned out to collect no coal for four months. */
+        case "probe":
+            Reply(ProbeTile(TileOf(command.tile),
+                            ("radius" in command) ? command.radius : 4));
             break;
         case "advance":
             local days = ("days" in command) ? command.days : 30;
@@ -449,6 +458,23 @@ function OpenTTDBenchBridge::StationKinds(station) {
         out = out + "\"" + kind + "\"";
     }
     return out + "]";
+}
+
+function OpenTTDBenchBridge::ProbeTile(tile, radius) {
+    local out = "{\"t\":\"probe\",\"tile\":[" + GSMap.GetTileX(tile) + "," +
+                GSMap.GetTileY(tile) + "],\"radius\":" + radius + ",\"cargo\":{";
+    local first = true;
+    local cargoes = GSCargoList();
+    for (local cargo = cargoes.Begin(); !cargoes.IsEnd(); cargo = cargoes.Next()) {
+        local produced = GSTile.GetCargoProduction(tile, cargo, 1, 1, radius);
+        local accepted = GSTile.GetCargoAcceptance(tile, cargo, 1, 1, radius);
+        if (produced <= 0 && accepted <= 0) continue;
+        if (!first) out = out + ",";
+        first = false;
+        out = out + "\"" + Escape(GSCargo.GetCargoLabel(cargo)) +
+              "\":{\"produced\":" + produced + ",\"accepted\":" + accepted + "}";
+    }
+    return out + "}}";
 }
 
 function OpenTTDBenchBridge::StationCargo(station) {
@@ -838,18 +864,31 @@ function OpenTTDBenchBridge::ConnectRoad(action) {
 
     local finder = RoadPathFinder();
     finder.InitializePath([from], [to]);
-    local path = finder.FindPath(PATHFINDER_STEPS);
-    if (path == null) {
-        return Result(false,
-                      "no road route exists between those tiles within " +
-                      PATHFINDER_STEPS + " search steps; they may be separated by " +
-                      "water or unbuildable ground",
-                      "null");
+
+    /* FindPath(n) runs n iterations and returns `false` for "not finished yet",
+     * `null` for "no route exists", or the path. It is meant to be called in a
+     * loop so a script can yield between slices -- calling it once and treating
+     * `false` as failure rejects every route that needs more than one slice,
+     * which was most of them: a 24-tile haul reported "ran out of search steps"
+     * with 8000 iterations allowed in a single call. */
+    local path = false;
+    local slices = 0;
+    while (path == false && slices < PATHFINDER_SLICES) {
+        path = finder.FindPath(PATHFINDER_STEPS_PER_SLICE);
+        slices++;
     }
     if (path == false) {
         return Result(false,
-                      "the pathfinder ran out of search steps before finding a route; " +
-                      "try connecting a nearer pair first",
+                      "no route found after " + (slices * PATHFINDER_STEPS_PER_SLICE) +
+                      " search steps; the two places may be too far apart or " +
+                      "separated by ground the pathfinder will not cross",
+                      "null");
+    }
+    if (path == null) {
+        return Result(false,
+                      "no road route exists between those tiles; they may be " +
+                      "separated by water, or an endpoint may be occupied -- a road " +
+                      "must start and end on buildable ground",
                       "null");
     }
 
