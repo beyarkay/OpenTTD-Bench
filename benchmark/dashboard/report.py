@@ -20,7 +20,7 @@ from typing import Any, Iterable
 from .. import metrics as metrics_module
 from ..metrics import CATEGORIES
 from .assets import style_tag
-from .charts import bar_chart, line_chart
+from .charts import bar_chart, chart_library_tag, line_chart, reset_chart_ids
 
 
 def _escape(value: object) -> str:
@@ -39,6 +39,9 @@ def _number(value: float, decimals: int = 3) -> str:
 
 def render_run_report(summary: dict[str, Any]) -> str:
     """Render a complete run report as a single HTML document."""
+    # Canvas ids come from a counter; restarting it keeps a re-rendered
+    # report byte-identical to the first one.
+    reset_chart_ids()
     manifest = summary.get("manifest") or {}
     aggregate = summary.get("aggregate") or {}
     overall = aggregate.get("overall_composite") or {}
@@ -55,6 +58,7 @@ def render_run_report(summary: dict[str, Any]) -> str:
     body.append(_family_section(aggregate))
     body.append(_scenario_table(aggregate))
     body.append(_composite_section(manifest, aggregate))
+    body.append(_progress_charts(summary))
     body.append(_metric_sections(aggregate, catalogue))
     body.append(_episode_charts(summary))
     body.append(_failures(summary))
@@ -72,7 +76,7 @@ def _document(*, title: str, body: str) -> str:
         '<html lang="en"><head><meta charset="utf-8">'
         '<meta name="viewport" content="width=device-width, initial-scale=1">'
         f"<title>{_escape(title)}</title>{style_tag()}</head>"
-        f'<body><div class="wrap">{body}</div></body></html>\n'
+        f'<body><div class="wrap">{body}</div>{chart_library_tag()}</body></html>\n'
     )
 
 
@@ -343,6 +347,69 @@ def _metric_sections(aggregate: dict[str, Any], catalogue: dict[str, Any]) -> st
             f"<tbody>{''.join(rows)}</tbody></table></div></div>"
         )
     return "<h2>All metrics</h2>" + "".join(sections)
+
+
+#: Charts drawn over turns, as (heading, y-axis label, series keys). Grouped so
+#: quantities that share a scale share a chart -- cash against company value is a
+#: comparison, cash against vehicle count is two lines and one useless axis.
+_PROGRESS_CHARTS: tuple[tuple[str, str, tuple[str, ...]], ...] = (
+    ("Money", "GBP", ("cash", "company_value", "loan")),
+    ("Earnings per turn", "GBP", ("revenue", "costs", "profit")),
+    ("Fleet and network", "count", ("vehicles", "idle_vehicles", "stations")),
+    ("Cargo delivered", "units", ("units_delivered",)),
+    ("Actions per turn", "count", ("actions_proposed", "actions_rejected")),
+)
+
+#: Most lines drawn on one chart. Beyond this the chart stops being readable, and
+#: a silently truncated chart would imply a run smaller than the one that ran.
+_MAX_SERIES = 10
+
+
+def _progress_charts(summary: dict[str, Any]) -> str:
+    """Time-series charts over an episode's turns.
+
+    The tables above report where an episode ended up. These show how it got
+    there, which is the part a long-horizon benchmark is actually about: a
+    company that climbed steadily and one that spiked and collapsed can finish on
+    the same number.
+    """
+    episodes = [item for item in summary.get("episodes") or [] if item.get("series")]
+    if not episodes:
+        return ""
+
+    episodes = sorted(episodes, key=lambda item: (item["scenario_id"], item["seed"]))
+    shown, dropped = episodes[:_MAX_SERIES], len(episodes) - _MAX_SERIES
+
+    blocks: list[str] = []
+    for title, y_label, keys in _PROGRESS_CHARTS:
+        series: list[tuple[str, list[float]]] = []
+        for episode in shown:
+            label_stem = (
+                f"{episode['scenario_id']}/s{episode['seed']}" if len(shown) > 1 else ""
+            )
+            for key in keys:
+                values = [float(value) for value in (episode["series"].get(key) or [])]
+                if not values or not any(values):
+                    continue
+                name = f"{key} {label_stem}".strip() if label_stem else key
+                series.append((name.replace("_", " "), values))
+        if series:
+            blocks.append(line_chart(series, title=title, y_label=y_label, x_label="turn"))
+
+    if not blocks:
+        return ""
+
+    note = (
+        f'<p class="small muted">Showing {len(shown)} of {len(episodes)} episodes; '
+        f"{dropped} omitted to keep the charts readable. Every episode is in "
+        "<code>run_summary.json</code>.</p>"
+        if dropped > 0
+        else ""
+    )
+    return (
+        "<h2>Over the episode</h2>"
+        f'<div class="panel">{"".join(blocks)}{note}</div>'
+    )
 
 
 def _episode_charts(summary: dict[str, Any]) -> str:
