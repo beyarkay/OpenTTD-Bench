@@ -43,6 +43,7 @@ const CHUNK_LIMIT = 1200;       // Leaves room for the envelope inside OpenTTD's
 const MAX_OPS_PER_TICK = 6;     // Bounded work per tick so the server stays responsive.
 const READY_REPEAT_TICKS = 10;  // Re-announce readiness until the harness answers.
 const MAX_TERRAIN_ROWS = 24;    // Rows per terrain reply; bounds one payload.
+const MAX_DEMOLISH_TILES = 400; // Tiles one Demolish may clear; bounds a careless rectangle.
 
 class OpenTTDBenchBridge extends GSController {
     company_id = 0;
@@ -771,7 +772,7 @@ function OpenTTDBenchBridge::Perform(verb, action) {
             return Result(GSTile.RaiseTile(tile, slope), "", "null");
         }
         case "Demolish":
-            return Result(GSTile.DemolishTile(TileOf(TileField(action))), "", "null");
+            return Demolish(action);
 
         /* -- fleet ----------------------------------------------------- */
         case "PurchaseVehicle":
@@ -799,6 +800,50 @@ function OpenTTDBenchBridge::Perform(verb, action) {
         }
     }
     return Result(false, "the bridge does not implement action '" + verb + "'", "null");
+}
+
+/* Clear every tile in the rectangle the action asks for.
+ *
+ * This used to call DemolishTile on the `from` tile and return its result,
+ * ignoring `to` entirely -- so an agent asking to clear a 5x5 area had one tile
+ * cleared and was told it worked. A silent partial success is the one thing this
+ * bridge is not allowed to do: everything else reports what it could not do.
+ *
+ * Bounded, because a careless rectangle over a large map is tens of thousands of
+ * operations. Over the bound it refuses and says so, rather than clearing part of
+ * the area and reporting success -- the very bug this replaces. */
+function OpenTTDBenchBridge::Demolish(action) {
+    local a = TileOf(TileField(action));
+    local b = ("to" in action) ? TileOf(action.to) : a;
+    local x0 = GSMap.GetTileX(a); local y0 = GSMap.GetTileY(a);
+    local x1 = GSMap.GetTileX(b); local y1 = GSMap.GetTileY(b);
+    if (x1 < x0) { local t = x0; x0 = x1; x1 = t; }
+    if (y1 < y0) { local t = y0; y0 = y1; y1 = t; }
+
+    local area = (x1 - x0 + 1) * (y1 - y0 + 1);
+    if (area > MAX_DEMOLISH_TILES) {
+        return Result(false, "area of " + area + " tiles exceeds the limit of " +
+                             MAX_DEMOLISH_TILES + "; demolish it in smaller pieces",
+                      "null");
+    }
+
+    local cleared = 0;
+    local failed = 0;
+    for (local y = y0; y <= y1; y++) {
+        for (local x = x0; x <= x1; x++) {
+            if (GSTile.DemolishTile(GSMap.GetTileIndex(x, y))) cleared++;
+            else failed++;
+        }
+    }
+    if (cleared == 0) {
+        return Result(false, "nothing in the area could be cleared", "null");
+    }
+    /* Partial success is reported as success with a count, because the tiles that
+     * did clear are genuinely cleared and the agent needs to know how many. */
+    return Result(true, (failed > 0)
+                            ? ("cleared " + cleared + " tile(s); " + failed + " could not be")
+                            : "",
+                  "{\"tiles_cleared\":" + cleared + "}");
 }
 
 function OpenTTDBenchBridge::TileField(action) {
