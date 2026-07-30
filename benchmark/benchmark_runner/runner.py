@@ -40,6 +40,7 @@ if TYPE_CHECKING:
 from .. import metrics as metrics_module
 from ..core.jsonio import read_json
 from ..env import create_environment
+from ..env.openttd.adapter import bridge_digest
 from ..metrics.aggregate import HEADLINE_METRIC, aggregate_run
 from ..metrics.episode import EpisodeData, TurnData
 from ..prompts import PromptBuilder, TurnFeedback
@@ -96,6 +97,8 @@ class BenchmarkRunner:
         self.validator = ActionValidator(max_actions_per_turn=config.agent.max_actions_per_turn)
         self._progress = progress or (lambda message: None)
         self._provider: Provider | None = None
+        #: The bridge digest this run started with; see :meth:`run_episode`.
+        self._run_bridge_digest: str | None = None
 
     # ==================================================================
     # Provider
@@ -136,6 +139,10 @@ class BenchmarkRunner:
             "environment": {
                 "name": "openttd",
                 "options": dict(self.config.environment_options),
+                # The GameScript is re-read from the repository at the start of
+                # every episode, so it is part of the environment and can change
+                # underneath a run. Recorded here and checked per episode.
+                "bridge_digest": bridge_digest(),
             },
             "scenarios": [
                 {
@@ -253,6 +260,20 @@ class BenchmarkRunner:
         if paths.is_complete and self.config.resume:
             self._progress(f"{label}: already complete, skipping")
             return self._load_completed(paths)
+
+        # The bridge is reinstalled from the repository every episode. If it
+        # changed since the run started, the episodes before and after are
+        # playing different games, and averaging them averages two experiments.
+        current_bridge = bridge_digest()
+        if self._run_bridge_digest is None:
+            self._run_bridge_digest = current_bridge
+        elif current_bridge != self._run_bridge_digest:
+            raise RunnerError(
+                "the GameScript bridge changed while this run was in progress "
+                f"({self._run_bridge_digest} -> {current_bridge}). Episodes before "
+                "and after the change played different games, so the run is not one "
+                "experiment. Start it again."
+            )
 
         total_turns = self._turns_for(scenario)
         memory = AgentMemory(

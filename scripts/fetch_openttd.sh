@@ -66,6 +66,19 @@ if [[ ! -d "${TARGET}/${BASESET_REL}/opengfx-${OPENGFX_VERSION}" ]]; then
   rm -f "${CACHE_DIR}/opengfx.zip"
 fi
 
+# The bridge imports OpenTTD's own road pathfinder, which no longer ships with
+# the game. Fetched rather than committed: three separately-licensed GPL v2
+# packages have no business living in this repository.
+LIBRARY_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)/benchmark/openttd/game/library"
+if compgen -G "${LIBRARY_DIR}/*.tar" > /dev/null; then
+  echo "GameScript libraries already present in ${LIBRARY_DIR}"
+else
+  echo "Fetching GameScript libraries (Pathfinder.Road and dependencies)..."
+  OPENTTD_BINARY="${TARGET}/${BINARY_REL}" \
+    python3 "$(dirname "${BASH_SOURCE[0]}")/fetch_script_libraries.py" \
+    --destination "${LIBRARY_DIR}"
+fi
+
 echo
 echo "OpenTTD binary: ${TARGET}/${BINARY_REL}"
 echo "Export it for the benchmark with:"

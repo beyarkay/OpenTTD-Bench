@@ -52,11 +52,16 @@ is `map.terrain[y][x]`, decoded via `map.terrain_codes`.
 - **HILLY**, **MOUNTAIN** -- buildable, progressively more expensive, and a
   tunnel must pass under hilly or mountainous ground.
 
-**Route around BLOCKED and WATER tiles before you build.** A road or track is
-laid along a straight line between two tiles, and it fails if *any* tile on that
-line is blocked -- so an L-shaped pair of straight segments through clear ground
-succeeds where one direct line does not. Stations and depots are entered from an
-adjacent road or track tile, so lay up to the tile beside them, never onto them.
+**To join two places by road, use `ConnectRoad`.** It hands the route to
+OpenTTD's own pathfinder, which goes around obstacles and bridges or tunnels
+where it has to, so the ground between does not need to be clear or straight. It
+reports the tiles, bridges and tunnels it built and what they cost.
+
+`BuildRoad` and `BuildRail` remain for a specific short segment. They lay a
+*straight line* and fail if **any** tile on it is blocked, so route around
+BLOCKED and WATER yourself when you use them. Stations and depots are entered
+from an adjacent road or track tile, so lay up to the tile beside them, never
+onto them.
 
 Every rejected build is recorded against you, and rejections are explained -- so
 proposing the same rejected action again is a plain mistake, not exploration.

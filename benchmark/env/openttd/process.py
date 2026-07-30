@@ -79,6 +79,10 @@ class ServerConfig:
     #: Directory holding the seat AI, which exists only to found the company the
     #: bridge acts as. See ``benchmark/openttd/ai/openttd_bench_seat/info.nut``.
     seat_ai_source: Path | None = None
+    #: Directory of GameScript library archives (``*.tar``) the bridge imports.
+    #: Fetched by ``scripts/fetch_script_libraries.py``; without them the bridge's
+    #: ``import("pathfinder.road", ...)`` fails and the script never loads.
+    script_library_source: Path | None = None
     seat_ai_name: str = "OpenTTD-Bench-Seat"
     #: Number of built-in AI opponents to start.
     ai_opponents: int = 0
@@ -197,6 +201,8 @@ class OpenTTDServer:
             self.install_script(self.config.gamescript_source, "game")
         if self.config.seat_ai_source:
             self.install_script(self.config.seat_ai_source, "ai")
+        if self.config.script_library_source:
+            self.install_script_libraries(self.config.script_library_source)
 
     @staticmethod
     def _write_ini(path: Path, sections: dict[str, dict[str, Any]]) -> None:
@@ -224,6 +230,30 @@ class OpenTTDServer:
         destination.parent.mkdir(parents=True, exist_ok=True)
         shutil.copytree(source, destination)
         return destination
+
+    def install_script_libraries(self, source: Path) -> list[Path]:
+        """Copy GameScript library archives into ``game/library/``.
+
+        Copied as tars, unextracted, because that is how OpenTTD ships and reads
+        script content -- unpacking them would put files where nothing looks for
+        them.
+
+        A missing library is not a startup error: OpenTTD loads the GameScript,
+        the import fails inside Squirrel, and the script dies quietly. The harness
+        then waits for a bridge that will never announce itself, which reads as a
+        hang. So this reports what it installed and the caller checks.
+        """
+        source = Path(source)
+        if not source.is_dir():
+            return []
+        destination = self.work_dir / "game" / "library"
+        destination.mkdir(parents=True, exist_ok=True)
+        installed: list[Path] = []
+        for archive in sorted(source.glob("*.tar")):
+            target = destination / archive.name
+            shutil.copy2(archive, target)
+            installed.append(target)
+        return installed
 
     # -- lifecycle ---------------------------------------------------------
 

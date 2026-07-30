@@ -44,6 +44,16 @@ const MAX_OPS_PER_TICK = 6;     // Bounded work per tick so the server stays res
 const READY_REPEAT_TICKS = 10;  // Re-announce readiness until the harness answers.
 const MAX_TERRAIN_ROWS = 24;    // Rows per terrain reply; bounds one payload.
 const MAX_DEMOLISH_TILES = 400; // Tiles one Demolish may clear; bounds a careless rectangle.
+const PATHFINDER_STEPS = 8000;  // A* iterations before ConnectRoad gives up.
+
+/* OpenTTD's own road pathfinder, fetched by scripts/fetch_script_libraries.py.
+ *
+ * Laying road as straight segments does not work on a real map: a segment fails
+ * if any tile on it is occupied, and towns, trees and existing road are
+ * everywhere. Measured over three episodes before this existed, 45 of 73 road
+ * builds failed and no route was ever completed. The game ships a pathfinder for
+ * exactly this; the wiki's own note is that writing one correctly is hard. */
+import("pathfinder.road", "RoadPathFinder", 4);
 
 class OpenTTDBenchBridge extends GSController {
     company_id = 0;
@@ -724,6 +734,8 @@ function OpenTTDBenchBridge::Perform(verb, action) {
         }
         case "BuildRoad":
             return Result(GSRoad.BuildRoad(TileOf(action.from), TileOf(action.to)), "", "null");
+        case "ConnectRoad":
+            return ConnectRoad(action);
 
         /* -- stations -------------------------------------------------- */
         case "BuildStation":
@@ -800,6 +812,111 @@ function OpenTTDBenchBridge::Perform(verb, action) {
         }
     }
     return Result(false, "the bridge does not implement action '" + verb + "'", "null");
+}
+
+/* Connect two tiles by road, routing around whatever is in the way.
+ *
+ * The agent says what it wants joined; OpenTTD's pathfinder works out how. That
+ * is the division of labour a strategy benchmark wants -- deciding *which*
+ * industries to link and whether the money is there is the interesting judgement,
+ * while tile-by-tile obstacle avoidance is a solved problem the game already
+ * ships a solution for.
+ *
+ * The path can include bridges and tunnels: consecutive path nodes more than one
+ * tile apart mean the pathfinder chose to span the gap, and the correct response
+ * is to build the structure rather than a road tile.
+ *
+ * Reports what it built and what it cost, or why it could not -- never a bare
+ * false, because "no route exists" and "you cannot afford it" call for different
+ * decisions next turn. */
+function OpenTTDBenchBridge::ConnectRoad(action) {
+    local from = TileOf(TileField(action));
+    local to = TileOf(action.to);
+    if (from == to) {
+        return Result(false, "from and to are the same tile", "null");
+    }
+
+    local finder = RoadPathFinder();
+    finder.InitializePath([from], [to]);
+    local path = finder.FindPath(PATHFINDER_STEPS);
+    if (path == null) {
+        return Result(false,
+                      "no road route exists between those tiles within " +
+                      PATHFINDER_STEPS + " search steps; they may be separated by " +
+                      "water or unbuildable ground",
+                      "null");
+    }
+    if (path == false) {
+        return Result(false,
+                      "the pathfinder ran out of search steps before finding a route; " +
+                      "try connecting a nearer pair first",
+                      "null");
+    }
+
+    local before = GSCompany.GetBankBalance(GSCompany.COMPANY_SELF);
+    local built = 0;
+    local bridges = 0;
+    local tunnels = 0;
+    local failure = "";
+
+    /* `parent` is a Squirrel keyword -- the class metamember -- so a local of
+     * that name is a syntax error, and a syntax error here kills the whole
+     * GameScript before it announces itself. That reads to the harness as a
+     * bridge that never came up. */
+    while (path != null) {
+        local ancestor = path.GetParent();
+        if (ancestor != null) {
+            local node = path.GetTile();
+            local previous = ancestor.GetTile();
+            if (GSMap.DistanceManhattan(node, previous) == 1) {
+                if (!GSRoad.BuildRoad(previous, node) && !GSRoad.AreRoadTilesConnected(previous, node)) {
+                    failure = "road refused at " + TileText(previous) + "-" +
+                              TileText(node) + ": " + ErrorText();
+                    break;
+                }
+                built++;
+            } else {
+                /* A gap means the pathfinder chose to span it. Try a tunnel first;
+                 * if the ground does not allow one, bridge it. */
+                if (GSTunnel.GetOtherTunnelEnd(previous) == node) {
+                    if (!GSTunnel.BuildTunnel(GSVehicle.VT_ROAD, previous)) {
+                        failure = "tunnel refused at " + TileText(previous) + ": " +
+                                  ErrorText();
+                        break;
+                    }
+                    tunnels++;
+                } else {
+                    local length = GSMap.DistanceManhattan(previous, node) + 1;
+                    local types = GSBridgeList_Length(length);
+                    if (types.IsEmpty()) {
+                        failure = "no bridge long enough for " + length + " tiles at " +
+                                  TileText(previous);
+                        break;
+                    }
+                    if (!GSBridge.BuildBridge(GSVehicle.VT_ROAD, types.Begin(), previous, node)) {
+                        failure = "bridge refused at " + TileText(previous) + ": " +
+                                  ErrorText();
+                        break;
+                    }
+                    bridges++;
+                }
+            }
+        }
+        path = ancestor;
+    }
+
+    local spent = before - GSCompany.GetBankBalance(GSCompany.COMPANY_SELF);
+    local created = "{\"road_tiles\":" + built + ",\"bridges\":" + bridges +
+                    ",\"tunnels\":" + tunnels + ",\"cost\":" + spent + "}";
+    if (failure != "") {
+        /* Partial routes are reported as failures: a road that stops short
+         * connects nothing, and calling it success would have the agent buy
+         * vehicles for a route that does not exist. */
+        return Result(false,
+                      "route partly built (" + built + " tiles) then " + failure,
+                      created);
+    }
+    return Result(true, "", created);
 }
 
 /* Clear every tile in the rectangle the action asks for.
@@ -953,6 +1070,12 @@ function OpenTTDBenchBridge::ApplyOrders(vehicle, action) {
 
 function OpenTTDBenchBridge::TileOf(pair) {
     return GSMap.GetTileIndex(pair[0], pair[1]);
+}
+
+/* A tile as the agent names it, so a failure message points at a coordinate the
+ * agent can act on rather than at OpenTTD's internal tile index. */
+function OpenTTDBenchBridge::TileText(tile) {
+    return "[" + GSMap.GetTileX(tile) + "," + GSMap.GetTileY(tile) + "]";
 }
 
 function OpenTTDBenchBridge::MidpointTile(from_pair, to_pair) {

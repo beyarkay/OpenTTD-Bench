@@ -3,7 +3,7 @@
 This document is normative. An implementation that follows it will produce results
 comparable with any other implementation at the same `PROTOCOL_VERSION`.
 
-Current `PROTOCOL_VERSION`: **1**
+Current `PROTOCOL_VERSION`: **2**
 
 ## The loop
 
@@ -13,26 +13,27 @@ An episode is a `(scenario, seed)` pair run for a fixed number of turns. Each tu
 2. It renders a **prompt** from the observation, the agent's carried memory, and the
    previous turn's feedback.
 3. The model returns a **response envelope** containing zero or more actions.
-4. Each action passes **three validation stages**; accepted actions are executed
+4. Each action passes **two validation gates**; accepted actions are executed
    against the environment in the order given.
 5. Simulated time advances by exactly one turn.
 6. Metrics are snapshotted and six artefacts are written.
-7. A checkpoint is written, making the episode resumable from this point.
+7. OpenTTD saves the world and the harness records the turn beside it, making the
+   episode resumable from this point.
 
 The agent never sees pixels, never sees another company's internals, and has no
 channel to the harness other than the response envelope.
 
 ## Observation
 
-A JSON object. Fields the agent can rely on at protocol version 1:
+A JSON object. Fields the agent can rely on at protocol version 2:
 
 | Field | Meaning |
 |---|---|
-| `protocol_version` | Always `"1"` at this version |
+| `protocol_version` | Always `"2"` at this version |
 | `turn`, `turns_remaining`, `date`, `days_per_turn` | Position in the episode |
 | `cash`, `loan`, `max_loan`, `company_value`, `net_worth` | Company finances |
 | `revenue_last_turn`, `costs_last_turn`, `profit_last_turn` | Last turn's flow |
-| `map` | `width`, `height`, `terrain` (row strings), `terrain_codes` |
+| `map` | `width`, `height`, `terrain` (row strings), `terrain_codes`. A tile is `WATER`, `BLOCKED` (occupied — nothing can be built), `FLAT`, `HILLY` or `MOUNTAIN` |
 | `goal` | The scenario's stated objective |
 | `vehicles` | Owned fleet: `vehicle_id`, `kind`, `engine_id`, `tile`, `orders`, `cargo`, speed, reliability, age, profit, `in_depot`, `stopped` |
 | `stations` | Owned stations: `station_id`, `name`, `tile`, `kinds` (a list — OpenTTD merges adjacent stops into one station), `kind` (the first), `waiting`, `ratings` |
@@ -78,7 +79,7 @@ recorded parse failure and a formatting-repair retry, never a guessed action.
 
 ## Actions
 
-20 action types across five categories, tabulated in full under
+21 action types across five categories, tabulated in full under
 [Action reference](#action-reference) below. `python -m benchmark list actions`
 prints the same list with complete schemas; `python -m benchmark export-schema DIR`
 writes them as JSON Schema.
@@ -94,19 +95,18 @@ Two rules that trip up new agents:
 
 ## Validation
 
-Every action passes three gates. A rejection at any gate is recorded *with an
+Every action passes two gates. A rejection at either is recorded *with an
 explanation* and fed back to the agent on the next turn.
 
 | Stage | Question | Example rejection |
 |---|---|---|
 | `schema` | Well-formed action of a known type? | `unknown action 'BuildTrain'; did you mean 'BuildRail'?` |
-| `semantic` | Consistent with the current observation? | `order 0 refers to station 7, which does not exist` |
-| `environment` | Does the world accept it? | `tile (32, 8) is water; use BuildBridge to cross it` |
+| `environment` | Does OpenTTD accept it? | `ERR_AREA_NOT_CLEAR` |
 
-The semantic stage exists because the environment can only answer "no", whereas
-the observation is enough to explain *why* in the agent's own terms. Where a rule
-needs authoritative world state the environment is the source of truth and the
-semantic stage lets it through.
+There was once a stage between them that re-checked an action against the
+observation. It is gone: every such check is a second implementation of a rule
+OpenTTD already owns, and it can disagree with the one that actually decides.
+OpenTTD's own refusals are better feedback than a pre-check would synthesise.
 
 ## Memory
 
@@ -149,6 +149,10 @@ turns/turn-0001/
 `turn.json` is written last, so its presence means the turn's record is complete.
 Resume relies on that invariant.
 
+Alongside them, per episode: `checkpoint.sav` (OpenTTD's own savegame) and
+`checkpoint.json` (the turn position), written in that order and deleted when the
+episode finishes.
+
 ## Action reference
 
 <!-- BEGIN GENERATED: actions -->
@@ -190,6 +194,7 @@ Required fields are shown in bold. Every action is an exact JSON object; unknown
 |---|---|---|---|
 | `BuildRail` | `direction`, **`from`**, **`to`** | yes | Lay rail track along the straight line between two tiles. Both tiles must share a row, a column or a 45-degree diagonal, and both endpoints must be clear land -- a station or depot is entered from the track tile beside it, so lay track up to its neighbour rather than onto it. |
 | `BuildRoad` | **`from`**, **`to`** | yes | Lay road along the straight line between two tiles. The two tiles must share an x or a y: diagonals are refused. Both endpoints must be clear land -- a station or depot is entered from the road tile beside it, so lay road up to its neighbour rather than onto it. |
+| `ConnectRoad` | **`from`**, **`to`** | yes | Connect two tiles by road, letting OpenTTD's own pathfinder choose the route. It goes around obstacles and bridges or tunnels where it must, so unlike BuildRoad the tiles between need not be clear or in a straight line. Prefer this for joining two places; use BuildRoad only for a specific short segment. Reports how many tiles, bridges and tunnels it built and what they cost. |
 | `BuildStation` | **`kind`**, `length`, `name`, `platforms`, **`tile`** | yes | Build a station. Its catchment area collects cargo from nearby towns and industries. |
 | `BuildDepot` | **`kind`**, **`tile`** | yes | Build a depot, where vehicles of the matching mode are bought and serviced. |
 | `BuildBridge` | **`from`**, **`mode`**, **`to`** | yes | Bridge the gap between two tiles, crossing water or lower ground. |

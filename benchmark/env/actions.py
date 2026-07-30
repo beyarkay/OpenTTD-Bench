@@ -149,6 +149,18 @@ ACTIONS: dict[str, ActionSpec] = {
             ("from", "to"),
         ),
         _spec(
+            "ConnectRoad",
+            "infrastructure",
+            "Connect two tiles by road, letting OpenTTD's own pathfinder choose the "
+            "route. It goes around obstacles and bridges or tunnels where it must, "
+            "so unlike BuildRoad the tiles between need not be clear or in a "
+            "straight line. Prefer this for joining two places; use BuildRoad only "
+            "for a specific short segment. Reports how many tiles, bridges and "
+            "tunnels it built and what they cost.",
+            {"from": TILE_SCHEMA, "to": TILE_SCHEMA},
+            ("from", "to"),
+        ),
+        _spec(
             "BuildStation",
             "infrastructure",
             "Build a station. Its catchment area collects cargo from nearby towns "

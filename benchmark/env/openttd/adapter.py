@@ -50,6 +50,29 @@ BRIDGE_ACTIONS: frozenset[str] = frozenset(ACTION_NAMES)
 #: chunks; the grid is reassembled and cached on this side.
 TERRAIN_PAGE_ROWS = 24
 
+#: The GameScript bridge, installed fresh into every episode's working directory.
+BRIDGE_SOURCE = Path(__file__).resolve().parents[2] / "openttd" / "game" / "openttd_bench"
+
+
+def bridge_digest() -> str:
+    """A hash of the GameScript bridge's source.
+
+    Recorded per run because the bridge *is* part of the environment, and it is
+    re-read from the repository at the start of every episode. Editing it while a
+    run is in flight therefore changes the game underneath the experiment, and
+    nothing else would notice: it cost one 29-minute multi-seed run, where an
+    episode died on an import that earlier episodes in the same run never had.
+
+    A run whose episodes do not share this digest is not one experiment.
+    """
+    import hashlib
+
+    digest = hashlib.blake2b(digest_size=16)
+    for path in sorted(BRIDGE_SOURCE.rglob("*.nut")):
+        digest.update(path.name.encode("utf-8"))
+        digest.update(path.read_bytes())
+    return digest.hexdigest()
+
 
 class OpenTTDEnvironment:
     """Drives a headless OpenTTD server through the admin port."""
@@ -146,11 +169,15 @@ class OpenTTDEnvironment:
             extra_settings=generator_settings(params),
             admin_password=str(self.options.get("admin_password", "openttd-bench")),
             admin_port=int(self.options.get("admin_port", 3977)),
-            gamescript_source=Path(__file__).resolve().parents[2]
+            gamescript_source=BRIDGE_SOURCE,
+            gamescript_settings={"company_id": 0, "log_level": 2},
+            # Pathfinder.Road and its dependencies, which the bridge imports.
+            # Fetched by scripts/fetch_script_libraries.py rather than committed:
+            # they are separately-licensed GPL v2 packages.
+            script_library_source=Path(__file__).resolve().parents[2]
             / "openttd"
             / "game"
-            / "openttd_bench",
-            gamescript_settings={"company_id": 0, "log_level": 2},
+            / "library",
             # The seat AI founds the company the bridge acts as; see its info.nut.
             seat_ai_source=Path(__file__).resolve().parents[2]
             / "openttd"
@@ -296,6 +323,7 @@ class OpenTTDEnvironment:
             "protocol_version": PROTOCOL_VERSION,
             "maturity": "preview",
             "unhonoured_scenario_params": ",".join(self._unsupported_params),
+            "bridge_digest": bridge_digest(),
         }
 
     # ==================================================================

@@ -19,7 +19,7 @@ import pytest
 
 from benchmark.benchmark_runner.config import AgentConfig, ProviderConfig, RunConfig
 from benchmark.benchmark_runner.parsing import repair_instruction
-from benchmark.benchmark_runner.runner import BenchmarkRunner
+from benchmark.benchmark_runner.runner import BenchmarkRunner, RunnerError
 from benchmark.core.jsonio import read_json, read_jsonl, write_json
 from benchmark.providers.base import InferenceParams, ProviderError, ProviderRequestError
 from benchmark.providers.scripted import MockProvider
@@ -374,3 +374,32 @@ class TestResume:
         runner.run_episode(load_scenario("startup_classic"), 0)
         runner.close()
         assert not any("resuming" in message for message in messages)
+
+
+class TestBridgeStability:
+    """The GameScript is part of the environment and is re-read every episode.
+
+    Editing it mid-run silently changes the game between episodes. That is not
+    hypothetical: it cost a 29-minute three-seed run, where an episode died on a
+    library import that the earlier episodes in the same run never had, and the
+    surviving episodes were a mix of two different bridges.
+    """
+
+    def test_a_run_records_the_bridge_it_played(self, run):
+        runner, summary = run
+        digest = summary["manifest"]["environment"]["bridge_digest"]
+        assert digest and len(digest) == 32
+
+    def test_changing_the_bridge_mid_run_stops_the_run(self, tmp_path, monkeypatch):
+        import benchmark.benchmark_runner.runner as runner_module
+
+        config = make_config(tmp_path, turns=2, seeds=(0, 1))
+        runner = BenchmarkRunner(config)
+        digests = iter(["a" * 32, "b" * 32])
+        monkeypatch.setattr(runner_module, "bridge_digest", lambda: next(digests))
+
+        scenario = load_scenario("startup_classic")
+        runner.run_episode(scenario, 0)
+        with pytest.raises(RunnerError, match="changed while this run was in progress"):
+            runner.run_episode(scenario, 1)
+        runner.close()

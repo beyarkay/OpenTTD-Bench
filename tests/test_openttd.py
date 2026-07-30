@@ -183,6 +183,24 @@ class TestGameScriptSource:
             REPO / "benchmark" / "openttd" / "game" / "openttd_bench" / "main.nut"
         ).read_text(encoding="utf-8")
 
+    def test_no_squirrel_keyword_is_used_as_a_local(self):
+        """A syntax error here kills the whole GameScript before it announces
+        itself, which the harness can only see as a bridge that never came up.
+
+        `parent` cost a live test exactly that way: it is Squirrel's class
+        metamember, so `local parent = ...` is "expected IDENTIFIER"."""
+        import re
+
+        reserved = {"parent", "base", "this", "constructor", "class", "function",
+                    "delete", "typeof", "instanceof", "clone", "resume", "yield"}
+        offenders = [
+            (number, line.strip())
+            for number, line in enumerate(self.source.splitlines(), start=1)
+            for match in [re.match(r"\s*local\s+([A-Za-z_]\w*)", line)]
+            if match and match.group(1) in reserved
+        ]
+        assert offenders == [], f"reserved word used as a local: {offenders}"
+
     def test_buildability_is_checked_before_landform(self):
         """A house on a slope must read BLOCKED, not HILLY. Checking the slope
         first is how an occupied tile came back looking buildable."""
