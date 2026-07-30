@@ -84,9 +84,10 @@ why there is a hand-written JSON-Schema subset validator and a Student-t table
 instead of SciPy.
 
 The one thing that rule does *not* forbid is a vendored static asset. The report
-inlines Chart.js (`benchmark/dashboard/vendor/`, MIT), because a report that is
-read needs hover readouts and a legend you can click, and writing that badly by
-hand is not a virtue. The Python package still imports and runs with nothing
+inlines Plotly's basic bundle (`benchmark/dashboard/vendor/`, MIT, 1.1MB),
+because a report exists to be interrogated — zoom into a range, hover to read
+every series at one turn, autoscale, export a PNG — and writing all of that badly
+by hand is not a virtue. The Python package still imports and runs with nothing
 installed; the report still opens from disk and fetches nothing.
 
 ## Extension points

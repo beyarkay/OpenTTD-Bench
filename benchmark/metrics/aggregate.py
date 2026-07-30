@@ -36,6 +36,17 @@ from .episode import EpisodeData, mean, stdev
 #: episode. Everything else in the catalogue is published to explain it.
 HEADLINE_METRIC = "financial.company_value"
 
+#: Published beside the headline, always. OpenTTD floors company value at
+#: :data:`HEADLINE_FLOOR`, so every company that is underwater reports the same
+#: headline no matter how far under -- measured in a real run, a company reported
+#: GBP 1 at turn 7 and still GBP 1 at turn 8 while its net worth fell another
+#: GBP 19,000. Net worth is unclamped and signed, so it says what the headline
+#: cannot.
+SUPPORTING_METRIC = "financial.net_worth"
+
+#: The value OpenTTD reports for any company whose worth would be zero or less.
+HEADLINE_FLOOR = 1.0
+
 #: Two-sided 95% Student-t critical values by degrees of freedom (n-1).
 #: Covers the sample sizes the benchmark uses; larger samples fall back to the
 #: normal approximation, which is accurate to well under a percent by then.
@@ -169,6 +180,8 @@ class ScenarioAggregate:
     #: ``metrics`` under its full name; it is lifted out because it is the number
     #: the report leads with.
     headline: Aggregate | None = None
+    #: Net worth across the seeds; see :data:`SUPPORTING_METRIC`.
+    supporting: Aggregate | None = None
     #: Episodes that ended in an error rather than a game outcome.
     failed_episodes: tuple[str, ...] = ()
 
@@ -181,6 +194,8 @@ class ScenarioAggregate:
             "metrics": {name: value.to_dict() for name, value in sorted(self.metrics.items())},
             "headline_metric": HEADLINE_METRIC,
             "headline": self.headline.to_dict() if self.headline else None,
+            "supporting_metric": SUPPORTING_METRIC,
+            "supporting": self.supporting.to_dict() if self.supporting else None,
             "failed_episodes": list(self.failed_episodes),
         }
 
@@ -210,6 +225,7 @@ def aggregate_scenario(
         seeds=seeds,
         metrics=aggregates,
         headline=aggregates.get(HEADLINE_METRIC),
+        supporting=aggregates.get(SUPPORTING_METRIC),
         failed_episodes=tuple(
             f"seed {seed}: {reason}" for seed, reason in sorted((failed or {}).items())
         ),
@@ -238,6 +254,14 @@ class RunAggregate:
                 values.extend(scenario.headline.values)
         return aggregate_metric(HEADLINE_METRIC, values)
 
+    def overall_supporting(self) -> Aggregate:
+        """Net worth over every episode; see :data:`SUPPORTING_METRIC`."""
+        values: list[float] = []
+        for scenario in self.scenarios.values():
+            if scenario.supporting:
+                values.extend(scenario.supporting.values)
+        return aggregate_metric(SUPPORTING_METRIC, values)
+
     def by_family(self) -> dict[str, Aggregate]:
         """Company value aggregated per scenario family."""
         grouped: dict[str, list[float]] = {}
@@ -264,6 +288,8 @@ class RunAggregate:
             "scenario_count": len(self.scenarios),
             "headline_metric": HEADLINE_METRIC,
             "overall_headline": self.overall_headline().to_dict(),
+            "supporting_metric": SUPPORTING_METRIC,
+            "overall_supporting": self.overall_supporting().to_dict(),
             "by_family": {name: value.to_dict() for name, value in self.by_family().items()},
             "scenarios": {
                 name: scenario.to_dict() for name, scenario in sorted(self.scenarios.items())

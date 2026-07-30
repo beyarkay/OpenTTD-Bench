@@ -1,35 +1,35 @@
-"""Interactive charts, drawn by Chart.js.
+"""Interactive charts, drawn by Plotly.
 
-These were hand-rolled SVG, on the reasoning that a report must render from a bare
-checkout with nothing installed and must not fetch anything at view time. Both
-constraints are real and still hold -- but they argue for *vendoring* a library,
-not for writing one. Static SVG could not do hover readouts, could not let a
-reader isolate one series from a crowded chart, and every feature it grew was a
-feature Chart.js already had, tested.
+A report is read by someone trying to work out what happened in an episode, and
+that means asking questions of the data: what was cash doing around turn 12, why
+does this seed diverge here, what are these three lines worth at the same moment.
+Answering those needs zoom, pan, autoscale and a hover readout that covers every
+series at once -- which is why this is Plotly and not something hand-rolled, and
+not Chart.js either. Chart.js gave a per-point tooltip and no zoom at all.
 
-So ``benchmark/dashboard/vendor/chart.umd.min.js`` is committed to the repository
-(Chart.js 4.4.1, MIT) and inlined into every report. Nothing is fetched at view
-time, and the report is still one self-contained file that opens from disk.
+``benchmark/dashboard/vendor/plotly-basic.min.js`` is committed to the repository
+(Plotly 2.35.2 basic bundle, MIT, 1.1MB -- scatter and bar only, a third of the
+full distribution). It is inlined into every report, so nothing is fetched at view
+time and the report is still one file that opens from disk.
 
 This does not weaken the no-third-party-dependency rule: that rule is about the
 *Python package*, which still imports and runs with nothing installed. A vendored
 static asset is data the reporting layer emits, not a dependency it imports.
 
-Colours come from the palette below rather than from CSS custom properties,
-because Chart.js draws to a canvas and cannot read them. Theme-dependent
-chrome -- grid lines, tick labels, tooltip surfaces -- is resolved at render time
-in the browser and re-resolved when the viewer flips theme.
+Plotly draws to SVG and cannot read CSS custom properties, so theme colours are
+resolved in the browser and reapplied when the viewer flips theme.
 """
 
 from __future__ import annotations
 
 import html
 import json
+from functools import lru_cache
 from pathlib import Path
 from typing import Any, Sequence
 
 #: Categorical series colours, chosen to stay distinguishable in both themes and
-#: under the common forms of colour-vision deficiency. Point style varies with
+#: under the common forms of colour-vision deficiency. Marker symbol varies with
 #: the series index too, so colour is never the only channel.
 SERIES_COLOURS: tuple[str, ...] = (
     "#3d7dd6",  # blue
@@ -40,18 +40,18 @@ SERIES_COLOURS: tuple[str, ...] = (
     "#7a7f45",  # olive
 )
 
-POINT_STYLES: tuple[str, ...] = ("circle", "rect", "triangle", "rectRot", "star", "cross")
+MARKERS: tuple[str, ...] = ("circle", "square", "triangle-up", "diamond", "star", "cross")
 
-_VENDOR = Path(__file__).resolve().parent / "vendor" / "chart.umd.min.js"
+_VENDOR = Path(__file__).resolve().parent / "vendor" / "plotly-basic.min.js"
 
-#: Counter for canvas element ids. A report holds several charts and each needs a
-#: unique handle; deriving it from a counter keeps the output deterministic, which
-#: matters because these bytes are compared across runs.
+#: Counter for plot element ids. A report holds several charts and each needs a
+#: unique handle; deriving it from a counter keeps the output deterministic,
+#: which matters because these bytes are compared across runs.
 _chart_index = 0
 
 
 def reset_chart_ids() -> None:
-    """Restart canvas numbering, so a rendered report is byte-stable."""
+    """Restart plot numbering, so a rendered report is byte-stable."""
     global _chart_index
     _chart_index = 0
 
@@ -63,69 +63,139 @@ def _escape(text: object) -> str:
 def _next_id() -> str:
     global _chart_index
     _chart_index += 1
-    return f"chart-{_chart_index}"
+    return f"plot-{_chart_index}"
+
+
+@lru_cache(maxsize=1)
+def _library_source() -> str | None:
+    """The vendored library, read once.
+
+    It is a megabyte, and a dashboard build renders a report per run; re-reading
+    it for each one is measurable and buys nothing.
+    """
+    try:
+        return _VENDOR.read_text(encoding="utf-8")
+    except OSError:  # pragma: no cover - only if the vendored file is missing
+        return None
 
 
 def chart_library_tag() -> str:
-    """Chart.js itself, inlined, plus the theme glue it needs.
+    """Plotly itself, inlined, plus the theme glue and draw loop.
 
-    The theme block is the part worth reading. Chart.js paints to a canvas, so it
-    cannot inherit colours from CSS the way the rest of the report does: axis and
-    grid colours have to be read out of the stylesheet in JavaScript and pushed
-    into every chart. They are re-read and every chart updated when the viewer
-    changes theme, otherwise a report opened in light mode keeps light grid lines
-    after a switch to dark and becomes unreadable.
+    The theme block is the part worth reading. Plotly renders to SVG with colours
+    baked into the layout, so it cannot inherit from CSS the way the rest of the
+    report does: text, grid and axis colours are read out of the stylesheet in
+    JavaScript and pushed into every plot. They are re-read and every plot
+    relaid-out when the viewer changes theme, otherwise a report opened in light
+    mode keeps light gridlines after a switch to dark and becomes unreadable.
     """
-    try:
-        library = _VENDOR.read_text(encoding="utf-8")
-    except OSError:  # pragma: no cover - only if the vendored file is missing
+    library = _library_source()
+    if library is None:  # pragma: no cover - only if the vendored file is missing
         return (
-            "<!-- Chart.js is missing from benchmark/dashboard/vendor; "
+            "<!-- Plotly is missing from benchmark/dashboard/vendor; "
             "charts will not render -->"
         )
 
     glue = """
 (function () {
+  window.benchCharts = [];
   function css(name, fallback) {
     var value = getComputedStyle(document.documentElement).getPropertyValue(name);
     return (value || '').trim() || fallback;
   }
-  function applyTheme() {
-    if (typeof Chart === 'undefined') return;
-    Chart.defaults.color = css('--text-muted', '#6b6560');
-    Chart.defaults.borderColor = css('--grid', '#e8e4dd');
-    Chart.defaults.font.family = getComputedStyle(document.body).fontFamily;
-    Object.values(Chart.instances || {}).forEach(function (chart) { chart.update('none'); });
+  function theme() {
+    return {
+      paper_bgcolor: 'rgba(0,0,0,0)',
+      plot_bgcolor: 'rgba(0,0,0,0)',
+      font: {color: css('--text-muted', '#6b6560'), size: 12},
+      xaxis: {gridcolor: css('--grid', '#e8e4dd'), zerolinecolor: css('--border', '#ddd8d0')},
+      yaxis: {gridcolor: css('--grid', '#e8e4dd'), zerolinecolor: css('--border', '#ddd8d0')},
+      title: {font: {color: css('--text', '#22201d'), size: 14}},
+      legend: {font: {color: css('--text-muted', '#6b6560')}},
+      hoverlabel: {
+        bgcolor: css('--surface', '#ffffff'),
+        bordercolor: css('--border', '#ddd8d0'),
+        font: {color: css('--text', '#22201d')},
+      },
+    };
   }
-  window.benchCharts = [];
-  window.benchApplyTheme = applyTheme;
+  window.benchApplyTheme = function () {
+    var update = theme();
+    document.querySelectorAll('.js-plotly-plot').forEach(function (node) {
+      Plotly.relayout(node, {
+        'paper_bgcolor': update.paper_bgcolor,
+        'plot_bgcolor': update.plot_bgcolor,
+        'font.color': update.font.color,
+        'xaxis.gridcolor': update.xaxis.gridcolor,
+        'xaxis.zerolinecolor': update.xaxis.zerolinecolor,
+        'yaxis.gridcolor': update.yaxis.gridcolor,
+        'yaxis.zerolinecolor': update.yaxis.zerolinecolor,
+        'title.font.color': update.title.font.color,
+        'legend.font.color': update.legend.font.color,
+        'hoverlabel.bgcolor': update.hoverlabel.bgcolor,
+        'hoverlabel.bordercolor': update.hoverlabel.bordercolor,
+        'hoverlabel.font.color': update.hoverlabel.font.color,
+      });
+    });
+  };
+  window.benchDraw = function (id, traces, layout, config) {
+    var base = theme();
+    layout.paper_bgcolor = base.paper_bgcolor;
+    layout.plot_bgcolor = base.plot_bgcolor;
+    layout.font = base.font;
+    layout.hoverlabel = base.hoverlabel;
+    layout.xaxis = Object.assign({}, base.xaxis, layout.xaxis || {});
+    layout.yaxis = Object.assign({}, base.yaxis, layout.yaxis || {});
+    if (layout.title) { layout.title.font = base.title.font; }
+    if (layout.legend) { layout.legend.font = base.legend.font; }
+    Plotly.newPlot(id, traces, layout, config);
+  };
   document.addEventListener('DOMContentLoaded', function () {
-    applyTheme();
-    window.benchCharts.forEach(function (make) { make(); });
-    applyTheme();
+    window.benchCharts.forEach(function (draw) { draw(); });
   });
   // The viewer's theme toggle stamps data-theme on <html>; the OS preference
-  // arrives as a media query. Both have to repaint the canvases.
-  new MutationObserver(applyTheme).observe(document.documentElement, {
+  // arrives as a media query. Both have to repaint the plots.
+  new MutationObserver(window.benchApplyTheme).observe(document.documentElement, {
     attributes: true, attributeFilter: ['data-theme'],
   });
   if (window.matchMedia) {
-    window.matchMedia('(prefers-color-scheme: dark)').addEventListener('change', applyTheme);
+    window.matchMedia('(prefers-color-scheme: dark)')
+      .addEventListener('change', window.benchApplyTheme);
   }
 })();
 """
     return f"<script>{library}</script><script>{glue}</script>"
 
 
-def _canvas(config: dict[str, Any], *, height: int) -> str:
-    """A canvas plus the script that draws into it."""
+#: Modebar buttons that do nothing useful for these charts. Select and lasso are
+#: for picking points out of a scatter, which nothing downstream consumes. Zoom,
+#: pan, autoscale, reset and download all stay, because they are the reason a
+#: reader would reach for the modebar at all.
+_STRIP_BUTTONS = ["select2d", "lasso2d"]
+
+
+def _config(filename: str) -> dict[str, Any]:
+    return {
+        "responsive": True,
+        "displaylogo": False,
+        "modeBarButtonsToRemove": _STRIP_BUTTONS,
+        "toImageButtonOptions": {"format": "png", "filename": filename, "scale": 2},
+        "scrollZoom": False,  # or the page cannot be scrolled past a chart
+    }
+
+
+def _plot(traces: list[dict[str, Any]], layout: dict[str, Any], *, height: int) -> str:
     element = _next_id()
-    payload = json.dumps(config, sort_keys=True, separators=(",", ":"))
+    payload = json.dumps(
+        {"traces": traces, "layout": layout, "config": _config(element)},
+        sort_keys=True,
+        separators=(",", ":"),
+    )
     return (
-        f'<div class="chart-box" style="height:{height}px">'
-        f'<canvas id="{element}"></canvas></div>'
+        f'<div class="chart-box" id="{element}" style="height:{height}px"></div>'
         "<script>window.benchCharts.push(function(){"
-        f"new Chart(document.getElementById({json.dumps(element)}), {payload});"
+        f"var spec={payload};"
+        f"window.benchDraw({json.dumps(element)},spec.traces,spec.layout,spec.config);"
         "});</script>"
     )
 
@@ -141,58 +211,72 @@ def line_chart(
     y_label: str = "",
     x_label: str = "turn",
     labels: Sequence[Any] | None = None,
-    height: int = 300,
+    money: bool = False,
+    height: int = 340,
     **_ignored: Any,
 ) -> str:
-    """A multi-series line chart with hover readouts and a clickable legend.
+    """A multi-series line chart you can interrogate.
 
-    Clicking a legend entry hides that series, which is the difference between a
-    chart with six lines on it and a chart you can actually read. Hovering shows
-    every series at that turn at once (``mode: index``), because the question a
-    reader has at turn 30 is what everything was doing, not what one line was.
+    Drag to zoom into a range, double-click to reset, and hover anywhere to get
+    every series at that turn at once (``hovermode: 'x unified'``) -- because the
+    question at turn 30 is what everything was doing, not what one line was.
+    Clicking a legend entry isolates a series; double-clicking it shows only that
+    one.
     """
     data = [(name, [float(value) for value in values]) for name, values in series if values]
     if not data:
         return _empty(title)
 
     longest = max(len(values) for _, values in data)
-    axis_labels = list(labels) if labels is not None else list(range(1, longest + 1))
+    axis = list(labels) if labels is not None else list(range(1, longest + 1))
 
-    datasets = [
+    traces = [
         {
-            "label": name,
-            "data": values,
-            "borderColor": SERIES_COLOURS[index % len(SERIES_COLOURS)],
-            "backgroundColor": SERIES_COLOURS[index % len(SERIES_COLOURS)],
-            "pointStyle": POINT_STYLES[index % len(POINT_STYLES)],
-            "borderWidth": 2,
-            "pointRadius": 2,
-            "pointHoverRadius": 5,
-            "tension": 0.15,
-            "spanGaps": True,
+            "type": "scatter",
+            "mode": "lines+markers",
+            "name": name,
+            "x": axis[: len(values)],
+            "y": values,
+            "line": {"color": SERIES_COLOURS[index % len(SERIES_COLOURS)], "width": 2},
+            "marker": {
+                "symbol": MARKERS[index % len(MARKERS)],
+                "size": 6,
+                "color": SERIES_COLOURS[index % len(SERIES_COLOURS)],
+            },
+            "hovertemplate": ("£%{y:,.0f}<extra>%{fullData.name}</extra>" if money
+                              else "%{y:,.4~f}<extra>%{fullData.name}</extra>"),
         }
         for index, (name, values) in enumerate(data)
     ]
 
-    config = {
-        "type": "line",
-        "data": {"labels": axis_labels, "datasets": datasets},
-        "options": {
-            "responsive": True,
-            "maintainAspectRatio": False,
-            "interaction": {"mode": "index", "intersect": False},
-            "plugins": {
-                "title": {"display": bool(title), "text": title, "font": {"size": 13}},
-                "legend": {"position": "bottom", "labels": {"usePointStyle": True, "boxWidth": 8}},
-                "tooltip": {"usePointStyle": True},
-            },
-            "scales": {
-                "x": {"title": {"display": bool(x_label), "text": x_label}},
-                "y": {"title": {"display": bool(y_label), "text": y_label}},
-            },
+    layout: dict[str, Any] = {
+        "height": height,
+        "margin": {"l": 70, "r": 24, "t": 44 if title else 16, "b": 48},
+        "hovermode": "x unified",
+        "dragmode": "zoom",
+        "showlegend": True,
+        "legend": {"orientation": "h", "y": -0.22, "x": 0},
+        "xaxis": {
+            "title": {"text": x_label} if x_label else None,
+            "automargin": True,
+            # Turn numbers are integers; letting Plotly pick 2.5 would be a lie
+            # about when anything happened.
+            "tickmode": "auto",
+            "nticks": min(len(axis), 12),
+        },
+        "yaxis": {
+            "title": {"text": y_label} if y_label else None,
+            "automargin": True,
+            "tickformat": ",.0f" if money else "~g",
+            "tickprefix": "£" if money else "",
+            # Money and counts both read better against zero than against a
+            # zoomed-in band that exaggerates noise.
+            "rangemode": "tozero" if not any(v < 0 for _, vs in data for v in vs) else "normal",
         },
     }
-    return _canvas(config, height=height)
+    if title:
+        layout["title"] = {"text": title, "x": 0, "xanchor": "left"}
+    return _plot(traces, layout, height=height)
 
 
 def bar_chart(
@@ -200,47 +284,62 @@ def bar_chart(
     *,
     title: str = "",
     x_label: str = "",
+    money: bool = True,
+    error_bars: Sequence[tuple[float, float]] | None = None,
     height: int = 0,
     **_ignored: Any,
 ) -> str:
-    """A horizontal bar chart, one bar per label."""
+    """A horizontal bar chart, one bar per label, with optional 95% intervals."""
     rows = [(str(name), float(value)) for name, value in items]
     if not rows:
         return _empty(title)
 
-    config = {
+    trace: dict[str, Any] = {
         "type": "bar",
-        "data": {
-            "labels": [name for name, _ in rows],
-            "datasets": [
-                {
-                    "label": title or "value",
-                    "data": [value for _, value in rows],
-                    "backgroundColor": SERIES_COLOURS[0],
-                    "borderRadius": 2,
-                }
-            ],
-        },
-        "options": {
-            "indexAxis": "y",
-            "responsive": True,
-            "maintainAspectRatio": False,
-            "plugins": {
-                "title": {"display": bool(title), "text": title, "font": {"size": 13}},
-                "legend": {"display": False},
-            },
-            "scales": {"x": {"title": {"display": bool(x_label), "text": x_label}}},
-        },
+        "orientation": "h",
+        "x": [value for _, value in rows],
+        "y": [name for name, _ in rows],
+        "marker": {"color": SERIES_COLOURS[0]},
+        "hovertemplate": ("£%{x:,.0f}<extra>%{y}</extra>" if money
+                          else "%{x:,.4~f}<extra>%{y}</extra>"),
     }
-    # Enough room per bar to stay legible as the number of episodes grows.
-    return _canvas(config, height=height or max(120, 34 * len(rows) + 60))
+    if error_bars:
+        # Asymmetric, because a confidence interval is not required to be
+        # symmetric about the mean and drawing it as if it were would misstate it.
+        trace["error_x"] = {
+            "type": "data",
+            "symmetric": False,
+            "array": [high - value for (_, value), (_, high) in zip(rows, error_bars)],
+            "arrayminus": [value - low for (_, value), (low, _) in zip(rows, error_bars)],
+            "thickness": 1.5,
+        }
+
+    computed = height or max(160, 34 * len(rows) + 90)
+    layout: dict[str, Any] = {
+        "height": computed,
+        "margin": {"l": 180, "r": 24, "t": 44 if title else 16, "b": 48},
+        "hovermode": "closest",
+        "dragmode": "zoom",
+        "showlegend": False,
+        "xaxis": {
+            "title": {"text": x_label} if x_label else None,
+            "automargin": True,
+            "tickformat": ",.0f" if money else "~g",
+            "tickprefix": "£" if money else "",
+        },
+        "yaxis": {"automargin": True, "autorange": "reversed"},
+    }
+    if title:
+        layout["title"] = {"text": title, "x": 0, "xanchor": "left"}
+    return _plot([trace], layout, height=computed)
 
 
 def sparkline(values: Sequence[float], *, width: int = 120, height: int = 26) -> str:
     """A tiny inline trend line, for table cells.
 
     Stays hand-drawn SVG: it sits inside a table cell, carries no axes, labels or
-    interaction, and a canvas per row would cost far more than it returns.
+    interaction, and a Plotly instance per row would cost far more than it
+    returns.
     """
     numbers = [float(value) for value in values]
     if len(numbers) < 2:

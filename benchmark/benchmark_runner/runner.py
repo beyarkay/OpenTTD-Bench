@@ -762,6 +762,7 @@ class BenchmarkRunner:
 _SERIES_FIELDS: tuple[tuple[str, str, str], ...] = (
     ("cash", "financial", "cash"),
     ("company_value", "financial", "company_value"),
+    ("net_worth", "financial", "net_worth"),
     ("loan", "financial", "loan"),
     ("revenue", "financial", "revenue"),
     ("costs", "financial", "costs"),

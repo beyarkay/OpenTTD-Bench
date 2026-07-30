@@ -111,7 +111,7 @@ All 143 metrics, generated from the registry. `direction` is the sense in which 
 | `financial.liquidity` | turns | higher | How many turns of average cost the final cash balance covers. Capped at 999 when average costs are zero. |
 | `financial.max_drawdown` | GBP | lower | Largest peak-to-trough fall in company value. |
 | `financial.min_cash` | GBP | higher | Lowest cash balance reached. |
-| `financial.net_worth` | GBP | higher | Final cash minus outstanding loan. |
+| `financial.net_worth` | GBP | higher | Final cash minus outstanding loan. Read this alongside company_value: OpenTTD floors company value at 1, so a company deep underwater and one barely underwater both report the same headline, while net worth keeps reporting how far under. |
 | `financial.operating_margin` | ratio | higher | Cumulative profit divided by cumulative revenue. Zero when no revenue was earned. |
 | `financial.peak_cash` | GBP | higher | Highest cash balance reached. |
 | `financial.peak_company_value` | GBP | higher | Highest company value reached. |

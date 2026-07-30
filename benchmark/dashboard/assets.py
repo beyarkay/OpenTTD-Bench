@@ -100,10 +100,15 @@ tbody tr:last-child td { border-bottom: none; }
 .muted { color: var(--text-muted); }
 .small { font-size: .82rem; }
 
-/* Chart.js draws into a canvas, which has no intrinsic height, so the box has to
-   supply one or the chart collapses to nothing. */
+/* Plotly sizes itself to its container, which needs an explicit height or the
+   plot collapses to nothing. The modebar only appears on hover, so it does not
+   compete with the chart for attention until someone reaches for it. */
 .chart-box { position: relative; width: 100%; margin: 1rem 0 1.5rem; }
-.chart-box canvas { width: 100% !important; }
+.chart-box .modebar { opacity: 0; transition: opacity .15s ease; }
+.chart-box:hover .modebar, .chart-box:focus-within .modebar { opacity: 1; }
+@media (prefers-reduced-motion: reduce) {
+  .chart-box .modebar { transition: none; }
+}
 .sparkline { color: var(--accent); vertical-align: middle; }
 
 details { margin: .6rem 0; }

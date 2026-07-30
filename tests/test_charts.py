@@ -1,9 +1,10 @@
 """The report's charts.
 
-Two properties matter and neither is about how the chart looks. A report must
-open from disk with no network, because that is how anyone actually reads one;
-and re-rendering the same run must produce the same bytes, because these
-artefacts get compared.
+Three properties matter and none is about how a chart looks. A report must open
+from disk with no network, because that is how anyone reads one; re-rendering the
+same run must produce the same bytes, because these artefacts get compared; and
+the charts must be interrogable -- zoom and a hover readout covering every series
+-- because a report exists to answer questions about an episode.
 """
 
 from __future__ import annotations
@@ -66,8 +67,11 @@ class TestSelfContained:
         """A CDN link would make the report unreadable offline, and would silently
         change what it renders as the CDN's version moves."""
         tag = chart_library_tag()
-        assert "Chart.js v4.4.1" in tag
-        assert "src=" not in tag
+        assert "plotly.js (basic - minified) v2.35.2" in tag
+        # `src=` on its own appears inside the minified bundle as ordinary
+        # assignments; what must not appear is a reference to somewhere else.
+        assert 'src="http' not in tag
+        assert "<script src" not in tag
 
     def test_a_rendered_report_fetches_nothing(self):
         html = render_run_report(SUMMARY)
@@ -88,29 +92,47 @@ class TestDeterminism:
 
 
 class TestLineChart:
-    def test_series_become_chart_datasets(self):
-        html = line_chart([("cash", [1.0, 2.0, 3.0]), ("loan", [0.0, 0.0, 1.0])], title="Money")
-        config = _config(html)
-        labels = [dataset["label"] for dataset in config["data"]["datasets"]]
-        assert labels == ["cash", "loan"]
-        assert config["data"]["datasets"][0]["data"] == [1.0, 2.0, 3.0]
+    def test_series_become_traces(self):
+        spec = _config(line_chart([("cash", [1.0, 2.0, 3.0]), ("loan", [0.0, 0.0, 1.0])]))
+        assert [trace["name"] for trace in spec["traces"]] == ["cash", "loan"]
+        assert spec["traces"][0]["y"] == [1.0, 2.0, 3.0]
 
     def test_hovering_reports_every_series_at_that_turn(self):
-        """The question at turn 30 is what everything was doing, not one line."""
-        html = line_chart([("a", [1.0, 2.0])])
-        config = _config(html)
-        assert config["options"]["interaction"]["mode"] == "index"
-        assert config["options"]["interaction"]["intersect"] is False
+        """The question at turn 30 is what everything was doing, not one line.
+
+        Hover, not click: a reader sweeping across a chart should not have to
+        aim at individual points to read values off it."""
+        spec = _config(line_chart([("a", [1.0, 2.0])]))
+        assert spec["layout"]["hovermode"] == "x unified"
+
+    def test_dragging_zooms(self):
+        """Zoom is the whole reason this is a plotting library and not an image."""
+        spec = _config(line_chart([("a", [1.0, 2.0])]))
+        assert spec["layout"]["dragmode"] == "zoom"
 
     def test_the_legend_is_present_so_series_can_be_isolated(self):
-        html = line_chart([("a", [1.0]), ("b", [2.0])])
-        config = _config(html)
-        assert config["options"]["plugins"]["legend"]["position"] == "bottom"
+        spec = _config(line_chart([("a", [1.0]), ("b", [2.0])]))
+        assert spec["layout"]["showlegend"] is True
 
-    def test_x_labels_default_to_turn_numbers_starting_at_one(self):
-        html = line_chart([("a", [1.0, 2.0, 3.0])])
-        config = _config(html)
-        assert config["data"]["labels"] == [1, 2, 3]
+    def test_money_axes_are_labelled_as_money(self):
+        """A y-axis reading 9118 next to one reading 0.47 is a trap."""
+        spec = _config(line_chart([("cash", [1.0, 2.0])], money=True))
+        assert spec["layout"]["yaxis"]["tickprefix"] == "£"
+        assert "£" in spec["traces"][0]["hovertemplate"]
+
+    def test_the_chart_resizes_with_the_page(self):
+        spec = _config(line_chart([("a", [1.0, 2.0])]))
+        assert spec["config"]["responsive"] is True
+
+    def test_scroll_zoom_is_off_so_the_page_stays_scrollable(self):
+        """Scroll-to-zoom traps the pointer and the reader cannot get past the
+        chart."""
+        spec = _config(line_chart([("a", [1.0, 2.0])]))
+        assert spec["config"]["scrollZoom"] is False
+
+    def test_x_values_default_to_turn_numbers_starting_at_one(self):
+        spec = _config(line_chart([("a", [1.0, 2.0, 3.0])]))
+        assert spec["traces"][0]["x"] == [1, 2, 3]
 
     def test_empty_series_say_so_rather_than_drawing_an_empty_axis(self):
         assert "no data" in line_chart([], title="Money")
@@ -119,11 +141,20 @@ class TestLineChart:
 
 class TestBarChart:
     def test_items_become_one_labelled_bar_each(self):
-        html = bar_chart([("startup/s0", 0.4), ("startup/s1", 0.6)], title="Composite")
-        config = _config(html)
-        assert config["data"]["labels"] == ["startup/s0", "startup/s1"]
-        assert config["data"]["datasets"][0]["data"] == [0.4, 0.6]
-        assert config["options"]["indexAxis"] == "y"
+        spec = _config(bar_chart([("startup/s0", 400.0), ("startup/s1", 600.0)]))
+        trace = spec["traces"][0]
+        assert trace["y"] == ["startup/s0", "startup/s1"]
+        assert trace["x"] == [400.0, 600.0]
+        assert trace["orientation"] == "h"
+
+    def test_confidence_intervals_are_drawn_asymmetrically(self):
+        """A t-interval is not required to be symmetric about the mean, and
+        drawing it as if it were would misstate it."""
+        spec = _config(bar_chart([("a", 10.0)], error_bars=[(4.0, 30.0)]))
+        error = spec["traces"][0]["error_x"]
+        assert error["symmetric"] is False
+        assert error["array"] == [20.0]
+        assert error["arrayminus"] == [6.0]
 
     def test_it_grows_with_the_number_of_bars(self):
         """A fixed height turns twenty episodes into an unreadable smear."""
@@ -134,8 +165,8 @@ class TestBarChart:
 
 class TestSparkline:
     def test_it_stays_plain_svg(self):
-        """It lives in a table cell with no axes or interaction; a canvas per row
-        would cost far more than it returns."""
+        """It lives in a table cell with no axes or interaction; a Plotly instance
+        per row would cost far more than it returns."""
         assert sparkline([1.0, 2.0, 3.0]).startswith("<svg")
 
     def test_a_single_point_draws_nothing(self):
@@ -143,14 +174,13 @@ class TestSparkline:
 
 
 def _config(html: str) -> dict:
-    """The Chart.js config out of a rendered chart.
+    """The plot spec out of a rendered chart.
 
     Sliced rather than regex-matched: the JSON contains braces, so any pattern
     ending at the last brace also swallows the closure that follows it.
     """
-    start = html.index("new Chart(")
-    start = html.index("{", html.index(",", start))
-    end = html.index(");});", start)
+    start = html.index("var spec=") + len("var spec=")
+    end = html.index(";window.benchDraw", start)
     return json.loads(html[start:end])
 
 
@@ -174,6 +204,6 @@ class TestScriptOrdering:
         first_push = html.index("window.benchCharts.push")
         assert defines < first_push, "charts register before the registry exists"
 
-    def test_the_library_is_defined_before_the_first_canvas(self):
+    def test_the_library_is_defined_before_the_first_plot(self):
         html = render_run_report(SUMMARY)
-        assert html.index("Chart.js v4.4.1") < html.index("<canvas")
+        assert html.index("plotly.js (basic - minified)") < html.index('class="chart-box"')

@@ -238,8 +238,8 @@ def render_dashboard(submissions: list[Submission]) -> str:
     body.append(_headline_metrics(entries))
     body.append(
         "<footer>Aggregates are means across every episode in a run, with Student-t 95% "
-        "intervals. Composite scores are only comparable within a single "
-        "<code>CompositeScore</code> version and benchmark version, both shown per row."
+        "intervals. Company value is OpenTTD's own figure, and is only comparable within "
+        "a single pinned OpenTTD version and benchmark version, both shown per row."
         "</footer>"
     )
     return _document("OpenTTD-Bench leaderboard", "".join(body))

@@ -37,6 +37,10 @@ def _number(value: float, decimals: int = 3) -> str:
     return f"{value:,.{decimals}f}"
 
 
+#: OpenTTD reports this for any company whose worth would be zero or less.
+HEADLINE_FLOOR = 1.0
+
+
 def render_run_report(summary: dict[str, Any]) -> str:
     """Render a complete run report as a single HTML document."""
     # Canvas ids come from a counter; restarting it keeps a re-rendered
@@ -45,6 +49,7 @@ def render_run_report(summary: dict[str, Any]) -> str:
     manifest = summary.get("manifest") or {}
     aggregate = summary.get("aggregate") or {}
     overall = aggregate.get("overall_headline") or {}
+    supporting = aggregate.get("overall_supporting") or {}
     provider = manifest.get("provider") or {}
     config = manifest.get("config") or {}
     catalogue = {entry["name"]: entry for entry in manifest.get("metric_catalogue") or []}
@@ -53,7 +58,7 @@ def render_run_report(summary: dict[str, Any]) -> str:
 
     body: list[str] = []
     body.append(_header(summary, manifest, provider))
-    body.append(_tiles(summary, overall))
+    body.append(_tiles(summary, overall, supporting))
     body.append(_reproducibility(manifest))
     body.append(_family_section(aggregate))
     body.append(_scenario_table(aggregate))
@@ -74,10 +79,10 @@ def _document(*, title: str, body: str) -> str:
         "<!doctype html>\n"
         '<html lang="en"><head><meta charset="utf-8">'
         '<meta name="viewport" content="width=device-width, initial-scale=1">'
-        # Chart.js goes in the head, not at the end of the body. Each chart emits
-        # an inline script that registers itself, and those run as the body is
-        # parsed -- so the registry has to exist before any of them, or every
-        # push throws and no chart is ever drawn.
+        # The plotting library goes in the head, not at the end of the body. Each
+        # chart emits an inline script that registers itself, and those run as the
+        # body is parsed -- so the registry has to exist before any of them, or
+        # every registration throws and no chart is ever drawn.
         f"<title>{_escape(title)}</title>{style_tag()}{chart_library_tag()}</head>"
         f'<body><div class="wrap">{body}</div></body></html>\n'
     )
@@ -97,7 +102,7 @@ def _header(summary: dict[str, Any], manifest: dict[str, Any], provider: dict[st
     )
 
 
-def _tiles(summary: dict[str, Any], overall: dict[str, Any]) -> str:
+def _tiles(summary: dict[str, Any], overall: dict[str, Any], supporting: dict[str, Any]) -> str:
     usage = summary.get("usage") or {}
     episodes = summary.get("episode_count", 0)
     warning = overall.get("single_seed_warning") or ""
@@ -111,6 +116,11 @@ def _tiles(summary: dict[str, Any], overall: dict[str, Any]) -> str:
             _money(overall.get("mean", 0)),
             f"95% CI {_money(overall.get('ci95_low', 0))}&ndash;{_money(overall.get('ci95_high', 0))} ({note})",
         ),
+        (
+            "Net worth",
+            _money(supporting.get("mean", 0)),
+            "cash minus loan &mdash; unclamped, so it keeps counting below zero",
+        ),
         ("Episodes", f"{episodes}", f"{summary.get('failed_episode_count', 0)} failed"),
         ("Inference cost", f"${summary.get('cost_usd', 0):.2f}", "0 when price is unknown"),
         ("Total tokens", f"{usage.get('total_tokens', 0):,}", f"{usage.get('reasoning_tokens', 0):,} reasoning"),
@@ -122,6 +132,15 @@ def _tiles(summary: dict[str, Any], overall: dict[str, Any]) -> str:
         for label, value, note in tiles
     )
     block = f'<div class="tiles">{cells}</div>'
+    # A company value at the floor is not "almost broke even": OpenTTD reports it
+    # for anything worth zero or less, so every underwater company looks the same.
+    if float(overall.get("mean", 0)) <= HEADLINE_FLOOR:
+        block += (
+            '<div class="warning"><strong>At OpenTTD\'s floor.</strong> Company value '
+            "bottoms out at £1 &mdash; the game reports it for any company worth zero or "
+            "less, so it cannot say how far underwater this one is. Read net worth "
+            "instead, which keeps counting downwards.</div>"
+        )
     if warning:
         block += (
             f'<div class="warning"><strong>Small sample:</strong> {_escape(warning)}. '
@@ -203,15 +222,15 @@ def _family_section(aggregate: dict[str, Any]) -> str:
     rows = "".join(
         f"<tr><td>{_escape(name)}</td>"
         f'<td class="num">{data.get("n", 0)}</td>'
-        f'<td class="num">{data.get("mean", 0):.3f}</td>'
-        f'<td class="num">{data.get("median", 0):.3f}</td>'
-        f'<td class="num">{data.get("ci95_low", 0):.3f}&ndash;{data.get("ci95_high", 0):.3f}</td>'
+        f'<td class="num">{_money(data.get("mean", 0))}</td>'
+        f'<td class="num">{_money(data.get("median", 0))}</td>'
+        f'<td class="num">{_money(data.get("ci95_low", 0))}&ndash;{_money(data.get("ci95_high", 0))}</td>'
         f'<td class="num">{data.get("cv", 0):.3f}</td></tr>'
         for name, data in sorted(families.items())
     )
     return (
-        "<h2>Composite by scenario family</h2>"
-        f'<div class="panel">{bar_chart(items, title="Composite score by family", error_bars=intervals)}'
+        "<h2>Company value by scenario family</h2>"
+        f'<div class="panel">{bar_chart(items, title="Mean company value by family", error_bars=intervals, x_label="GBP")}'
         '<div class="scroll"><table><thead><tr><th>Family</th><th class="num">n</th>'
         '<th class="num">mean</th><th class="num">median</th><th class="num">95% CI</th>'
         '<th class="num">CV</th></tr></thead>'
@@ -226,6 +245,7 @@ def _scenario_table(aggregate: dict[str, Any]) -> str:
     rows: list[str] = []
     for scenario_id, data in sorted(scenarios.items()):
         headline = data.get("headline") or {}
+        supporting = data.get("supporting") or {}
         gained = (data.get("metrics") or {}).get("growth.value_growth") or {}
         survived = (data.get("metrics") or {}).get("robustness.survived") or {}
         warning = headline.get("single_seed_warning") or ""
@@ -238,6 +258,7 @@ def _scenario_table(aggregate: dict[str, Any]) -> str:
             f'<td class="num">{data.get("n", 0)}</td>'
             f'<td class="num">{_money(headline.get("mean", 0))}</td>'
             f'<td class="num">{_money(headline.get("ci95_low", 0))}&ndash;{_money(headline.get("ci95_high", 0))}</td>'
+            f'<td class="num">{_money(supporting.get("mean", 0))}</td>'
             f'<td class="num">{_money(gained.get("mean", 0))}</td>'
             f'<td class="num">{survived.get("mean", 0) * 100:.0f}%</td></tr>'
         )
@@ -246,12 +267,15 @@ def _scenario_table(aggregate: dict[str, Any]) -> str:
         '<div class="panel"><div class="scroll"><table><thead><tr>'
         '<th>Scenario</th><th>Family</th><th class="num">seeds</th>'
         '<th class="num">company value</th><th class="num">95% CI</th>'
-        '<th class="num">value gained</th><th class="num">survived</th>'
+        '<th class="num">net worth</th><th class="num">value gained</th>'
+        '<th class="num">survived</th>'
         f"</tr></thead><tbody>{''.join(rows)}</tbody></table></div>"
         '<p class="small muted">Company value is OpenTTD\'s own figure at the end of '
-        "the episode, meaned across seeds. Value gained subtracts the starting value, so "
-        "scenarios that begin with different capital stay comparable. Survived is the share "
-        "of seeds that reached the turn limit without bankruptcy.</p>"
+        "the episode, meaned across seeds, and floors at £1. Net worth is cash minus loan: "
+        "unclamped and signed, so it is the one to read once a company goes underwater. "
+        "Value gained subtracts the starting value, so scenarios that begin with different "
+        "capital stay comparable. Survived is the share of seeds that reached the turn "
+        "limit without bankruptcy.</p>"
         "</div>"
     )
 
@@ -314,12 +338,14 @@ def _metric_sections(aggregate: dict[str, Any], catalogue: dict[str, Any]) -> st
 #: Charts drawn over turns, as (heading, y-axis label, series keys). Grouped so
 #: quantities that share a scale share a chart -- cash against company value is a
 #: comparison, cash against vehicle count is two lines and one useless axis.
-_PROGRESS_CHARTS: tuple[tuple[str, str, tuple[str, ...]], ...] = (
-    ("Money", "GBP", ("cash", "company_value", "loan")),
-    ("Earnings per turn", "GBP", ("revenue", "costs", "profit")),
-    ("Fleet and network", "count", ("vehicles", "idle_vehicles", "stations")),
-    ("Cargo delivered", "units", ("units_delivered",)),
-    ("Actions per turn", "count", ("actions_proposed", "actions_rejected")),
+_PROGRESS_CHARTS: tuple[tuple[str, str, tuple[str, ...], bool], ...] = (
+    # Net worth is on this chart deliberately: company value floors at £1, so it
+    # is the only line that keeps moving once a company goes underwater.
+    ("Money", "GBP", ("cash", "company_value", "net_worth", "loan"), True),
+    ("Earnings per turn", "GBP", ("revenue", "costs", "profit"), True),
+    ("Fleet and network", "count", ("vehicles", "idle_vehicles", "stations"), False),
+    ("Cargo delivered", "units", ("units_delivered",), False),
+    ("Actions per turn", "count", ("actions_proposed", "actions_rejected"), False),
 )
 
 #: Most lines drawn on one chart. Beyond this the chart stops being readable, and
@@ -343,7 +369,7 @@ def _progress_charts(summary: dict[str, Any]) -> str:
     shown, dropped = episodes[:_MAX_SERIES], len(episodes) - _MAX_SERIES
 
     blocks: list[str] = []
-    for title, y_label, keys in _PROGRESS_CHARTS:
+    for title, y_label, keys, money in _PROGRESS_CHARTS:
         series: list[tuple[str, list[float]]] = []
         for episode in shown:
             label_stem = (
@@ -356,7 +382,9 @@ def _progress_charts(summary: dict[str, Any]) -> str:
                 name = f"{key} {label_stem}".strip() if label_stem else key
                 series.append((name.replace("_", " "), values))
         if series:
-            blocks.append(line_chart(series, title=title, y_label=y_label, x_label="turn"))
+            blocks.append(
+                line_chart(series, title=title, y_label=y_label, x_label="turn", money=money)
+            )
 
     if not blocks:
         return ""

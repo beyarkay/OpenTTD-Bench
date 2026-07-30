@@ -95,8 +95,20 @@ string. It is not a perfect measure of skill — a company can look good on a
 generous map, which is exactly why multi-seed aggregation is mandatory — but it
 is not arbitrary, and nobody has to be talked into what it means.
 
-`growth.value_growth` is published beside it, which subtracts the starting value
-so scenarios beginning with different capital stay comparable.
+### The one thing to know about it
+
+**OpenTTD floors company value at £1.** Any company worth zero or less reports
+exactly £1, so the headline stops discriminating the moment a company goes
+underwater. This is not hypothetical: in a three-seed run, one episode reported
+£1 at turn 7 and still £1 at turn 8 while its net worth fell a further £19,000.
+
+So `financial.net_worth` — cash minus outstanding loan — is published beside the
+headline everywhere the headline appears, and the report warns when a run is
+sitting on the floor. Net worth is unclamped and signed, so it says how far under
+a company is when company value can only say *that* it is.
+
+`growth.value_growth` is also published, which subtracts the starting value so
+scenarios beginning with different capital stay comparable.
 
 Everything else is still computed, still published, and now honestly framed:
 description, not score.

@@ -218,7 +218,7 @@ OPENTTD_BENCH_LIVE=1 python -m pytest tests/test_openttd.py -q
 ```
 
 The benchmark itself has **no third-party runtime dependencies** — which is why
-there is a hand-written JSON-Schema subset validator, a vendored copy of Chart.js
+there is a hand-written JSON-Schema subset validator, a vendored copy of Plotly
 and a Student-t table instead of SciPy. CI asserts this by importing the package
 with nothing installed.
 
