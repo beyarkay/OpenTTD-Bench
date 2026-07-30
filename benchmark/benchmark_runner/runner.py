@@ -126,7 +126,10 @@ class BenchmarkRunner:
                 "version": self.config.agent.prompt_version,
                 "template_digest": self.prompts.template_digest,
             },
-            "environment": {"name": self.config.environment},
+            "environment": {
+                "name": self.config.environment or "(from scenario)",
+                "options": dict(self.config.environment_options),
+            },
             "scenarios": [
                 {
                     "scenario_id": scenario.scenario_id,
@@ -161,6 +164,16 @@ class BenchmarkRunner:
 
     def _seeds_for(self, scenario: Scenario) -> tuple[int, ...]:
         return tuple(self.config.seeds) if self.config.seeds else scenario.seeds
+
+    def _environment_name(self, scenario: Scenario) -> str:
+        """Which environment an episode runs in.
+
+        The run config wins when it names one, so ``--environment openttd`` does
+        what it says; otherwise the scenario's own declaration is honoured. The
+        previous order meant a scenario default always won and the flag silently
+        did nothing.
+        """
+        return self.config.environment or scenario.environment or "sim"
 
     def _turns_for(self, scenario: Scenario) -> int:
         return self.config.max_turns or scenario.total_turns
@@ -245,7 +258,9 @@ class BenchmarkRunner:
             return self._load_completed(paths)
 
         total_turns = self._turns_for(scenario)
-        environment = create_environment(scenario.environment or self.config.environment)
+        environment = create_environment(
+            self._environment_name(scenario), **self.config.environment_options
+        )
         memory = AgentMemory(
             mode=self.config.agent.memory_mode,
             budget_tokens=self.config.agent.memory_budget_tokens,
@@ -258,7 +273,17 @@ class BenchmarkRunner:
         initial_financial: dict[str, Any] = {}
         resumed_feedback: TurnFeedback | None = None
 
-        checkpoint = self.artifacts.read_checkpoint(paths) if self.config.resume else None
+        # Checkpointing needs both a request and an environment that can honour it.
+        # Real OpenTTD cannot: its savegames are not portable, so a checkpoint would
+        # promise a resumable episode it could not deliver.
+        checkpointing = self.config.resume and environment.supports_checkpointing
+        if self.config.resume and not checkpointing:
+            self._progress(
+                f"{label}: {environment.name} cannot checkpoint, so this episode "
+                "runs without resume support"
+            )
+
+        checkpoint = self.artifacts.read_checkpoint(paths) if checkpointing else None
         checkpoint_turn = int(checkpoint["turns_completed"]) if checkpoint else 0
         recorded_turns = self.artifacts.completed_turns(paths)
         if checkpoint and recorded_turns < checkpoint_turn:
@@ -323,21 +348,22 @@ class BenchmarkRunner:
                     feedback=feedback,
                 )
                 turn_records.append(record)
-                self.artifacts.write_checkpoint(
-                    paths,
-                    {
-                        "turns_completed": turn_number,
-                        "scenario_digest": scenario.digest,
-                        "agent_config_digest": self.config.agent.digest,
-                        "provider_config_digest": self.provider.config_digest(),
-                        "benchmark_version": BENCHMARK_VERSION,
-                        "protocol_version": PROTOCOL_VERSION,
-                        "initial_financial": initial_financial,
-                        "environment": environment.snapshot(),
-                        "memory": memory.snapshot(),
-                        "feedback": feedback.to_dict() if feedback else None,
-                    },
-                )
+                if checkpointing:
+                    self.artifacts.write_checkpoint(
+                        paths,
+                        {
+                            "turns_completed": turn_number,
+                            "scenario_digest": scenario.digest,
+                            "agent_config_digest": self.config.agent.digest,
+                            "provider_config_digest": self.provider.config_digest(),
+                            "benchmark_version": BENCHMARK_VERSION,
+                            "protocol_version": PROTOCOL_VERSION,
+                            "initial_financial": initial_financial,
+                            "environment": environment.snapshot(),
+                            "memory": memory.snapshot(),
+                            "feedback": feedback.to_dict() if feedback else None,
+                        },
+                    )
                 if done:
                     termination = reason or "done"
                     self._progress(f"{label}: ended early at turn {turn_number} ({termination})")
@@ -472,7 +498,13 @@ class BenchmarkRunner:
                     for record in records
                     if not record.accepted
                 ],
-                "state_digest": environment.state_digest(),
+                # The digest is derived from a snapshot, so an environment that
+                # cannot checkpoint cannot produce one. Recording an empty string
+                # is what `verify` reads as "unverified", which is the truth --
+                # far better than inventing a digest nothing can check.
+                "state_digest": (
+                    environment.state_digest() if environment.supports_checkpointing else ""
+                ),
             },
         )
 

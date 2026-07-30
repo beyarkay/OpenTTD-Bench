@@ -163,6 +163,26 @@ scripts/             fetch_openttd.sh, documentation generation
 tests/               determinism, providers, actions, metrics, runner, replay, reporting
 ```
 
+## Continuous integration
+
+`.github/workflows/ci.yml` runs six jobs on every push and pull request. Three of
+them run the benchmark for real rather than only importing it:
+
+| Job | What it actually does |
+|---|---|
+| `tests` | The suite on Python 3.11, 3.12 and 3.13, plus an import check with nothing installed |
+| `scripted-episode` | A full pipeline run driven by `configs/ci-mock.json`, whose script deliberately contains an invalid action and an unparseable reply, then asserts both were recorded with explanations |
+| `reproducibility` | A three-seed heuristic run, replayed bit-for-bit, then repeated in a fresh process and compared digest by digest |
+| `live-openttd` | Downloads the pinned OpenTTD release and runs a real episode against the actual game, including the live bridge tests |
+| `live-llm` | Three turns against a real Anthropic model, asserting tokens were spent and replies parsed. Skipped automatically without an `ANTHROPIC_API_KEY` secret, so it never blocks outside contributors |
+| `docs` | Generated reference tables are current, schemas are valid, internal links resolve |
+
+`scripts/check_run.py` is the shared assertion: it checks a finished run against
+the guarantees the benchmark makes — six artefacts per turn, every rejection
+explained, replay records aligned with turns, no aggregate without its sample
+size, no metric missing, a self-contained report. "Exited zero" is not evidence
+that a run recorded anything useful.
+
 ## Development
 
 ```bash
@@ -195,9 +215,12 @@ runs that episode against a real server (`OPENTTD_BENCH_LIVE=1`).
 It is still marked **preview** and still refuses to run without `allow_preview`,
 for two reasons that are not bugs:
 
-- **Speed.** OpenTTD runs in real time — about two seconds per simulated day, so a
-  96-turn episode takes over an hour before any model latency. The simulator runs
-  the same episode in under a second.
+- **Speed.** OpenTTD runs in real time — measured at 2.00 seconds per simulated
+  day, which is the game's designed rate (74 ticks/day), not a slow machine. A
+  96-turn episode therefore takes over an hour before any model latency. The
+  simulator runs the same episode in under a second. See
+  [openttd-setup.md](benchmark/docs/openttd-setup.md) for a measured lead on
+  running it uncapped.
 - **Determinism.** Reproducibility there is only ever "same binary, same platform",
   and savegames are not portable, so resume cannot work.
 

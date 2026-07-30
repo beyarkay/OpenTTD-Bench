@@ -61,6 +61,11 @@ class OpenTTDEnvironment(Environment):
     #: unverified loop would undermine every comparison in the report.
     allow_preview: bool = False
 
+    #: OpenTTD savegames are not portable across builds, so a checkpoint could not
+    #: honestly promise a resumable episode. The runner skips checkpointing rather
+    #: than failing the run.
+    supports_checkpointing: bool = False
+
     def __init__(self, **options: Any) -> None:
         self.options = options
         self.allow_preview = bool(options.get("allow_preview", False))

@@ -39,10 +39,23 @@ the environment changes nothing above `benchmark.env.base.Environment`.
 and that is now a statement about *comparability* rather than about whether the
 loop works. Two things keep this environment out of published results:
 
-1. **Speed.** OpenTTD runs in real time: roughly two seconds per simulated day, so
-   a 30-day turn takes about a minute and a 96-turn episode over an hour — before
-   any model latency. A 22-scenario, 5-seed suite is days of wall time. The
-   reference simulator runs the same episode in under a second.
+1. **Speed.** OpenTTD runs in real time. Measured on a dedicated server: **2.00
+   seconds per simulated day** (5 days in 10.0s), which is the game's designed
+   rate — 74 ticks per day at ~33 ms per tick — not a slow machine. So a 30-day
+   turn takes about a minute and a 96-turn episode over an hour, before any model
+   latency; a 22-scenario, 5-seed suite is days of wall time. The reference
+   simulator runs the same episode in under a second.
+
+   The `null` video driver alone does **not** help: measured at the same 2.00
+   s/day. There is one promising lead, not yet usable: `-v null:ticks=N` runs the
+   game loop uncapped and then exits, and a 200,000-tick run simulated roughly
+   2,700 days in about 20 seconds of wall time — some two orders of magnitude
+   faster. It is not adopted here because the admin connection did not survive
+   against that server in testing, and because an uncapped loop would keep
+   simulating while the model thinks, destroying turn boundaries. Making it work
+   would mean pausing between turns (`rcon pause` does hold the date) and
+   budgeting ticks for the whole episode up front. That is the shape of a real
+   fix, and it is unfinished.
 2. **Determinism.** Reproducibility here is only ever "same binary, same platform",
    which is weaker than what the benchmark claims elsewhere, and savegames are not
    portable so resume cannot work.

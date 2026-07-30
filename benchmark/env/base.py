@@ -131,6 +131,12 @@ class Environment(abc.ABC):
 
     # -- determinism / resume --------------------------------------------
 
+    #: Whether :meth:`snapshot` and :meth:`restore` actually work. An environment
+    #: that cannot checkpoint is still perfectly usable -- it simply cannot be
+    #: resumed -- and saying so here lets the runner skip checkpointing instead of
+    #: failing every episode on its first turn.
+    supports_checkpointing: bool = True
+
     @abc.abstractmethod
     def snapshot(self) -> dict[str, Any]:
         """Return a complete, JSON-serialisable checkpoint of world state.
