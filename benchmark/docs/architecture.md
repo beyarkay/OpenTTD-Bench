@@ -2,8 +2,8 @@
 
 ```
                      ┌────────────────────────┐
-                     │   BenchmarkRunner      │  episode loop, manifest
-                     └───────────┬────────────┘
+                     │   BenchmarkRunner      │  episode loop, checkpoints,
+                     └───────────┬────────────┘  manifest
         ┌────────────────────────┼────────────────────────┐
         ▼                        ▼                        ▼
 ┌───────────────┐      ┌──────────────────┐      ┌────────────────┐
@@ -80,8 +80,14 @@ upgrade. For a benchmark harness that is the right trade; for application code i
 usually is not.
 
 The benchmark has **no third-party runtime dependencies at all** — that is also
-why there is a hand-written JSON-Schema subset validator, hand-rolled inline SVG
-charts, and a Student-t table instead of SciPy.
+why there is a hand-written JSON-Schema subset validator and a Student-t table
+instead of SciPy.
+
+The one thing that rule does *not* forbid is a vendored static asset. The report
+inlines Chart.js (`benchmark/dashboard/vendor/`, MIT), because a report that is
+read needs hover readouts and a legend you can click, and writing that badly by
+hand is not a virtue. The Python package still imports and runs with nothing
+installed; the report still opens from disk and fetches nothing.
 
 ## Extension points
 
@@ -128,6 +134,9 @@ tests/               unit and end-to-end tests
 5. `ActionValidator.execute_turn(...)` → `ActionRecord` per action
 6. `OpenTTDEnvironment.advance()` → `TurnReport`
 7. Six artefacts written; replay line appended
+8. `save_to()` writes OpenTTD's savegame, then the turn position beside it — in
+   that order, so a crash between the two reads as "no checkpoint" rather than as
+   a position pointing into a world that was never saved
 
 The observation is re-read from the game after each accepted mutating action, so
 an id created earlier in a turn is visible to the actions that follow it.

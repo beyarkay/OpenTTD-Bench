@@ -24,7 +24,8 @@ run.
 | Map generation from scenario parameters | **Partly** — see the table below |
 | A real model playing a full episode | **Verified** — parseable replies, accepted actions, plans held across turns |
 | Prebuilt starting networks | **Not implemented** — five scenarios ask for one and get an empty map |
-| Episode replay / resume | **Not possible** — savegames are not portable |
+| Save and reload | **Verified** — `rcon save` writes, `-g` restores date, cash, loan and company, and the GameScript bridge comes back with it |
+| Episode resume | **Works** — see [reproducibility.md](reproducibility.md#resume) |
 | Determinism across builds | **Not claimed** |
 
 `OpenTTDEnvironment.reset` **refuses to run** unless `allow_preview` is set. That
@@ -202,6 +203,24 @@ python -m benchmark run \
 The binary is found automatically under `.cache/openttd` on both platforms;
 `OPENTTD_BINARY` is only needed for a build kept elsewhere.
 
+## When a run dies partway
+
+Re-run the same command. Episodes that finished are skipped, and an episode that
+was interrupted continues from its last checkpoint rather than replaying — which
+matters, because a turn costs about a minute of wall clock. The run id is derived
+from the configuration, so the same command lands in the same directory and finds
+its own work.
+
+```bash
+python -m benchmark run --config configs/openttd-codex.json
+# [3/5] startup_classic seed 2: resuming from turn 31 of 48 (1952-08-01)
+```
+
+`--no-resume` replays everything from scratch. A checkpoint is also discarded
+automatically, with a line saying why, if the scenario, harness, agent, model or
+pinned OpenTTD version has changed since it was written — continuing across any
+of those would stitch two experiments together.
+
 ## What is left
 
 1. **Recalibrating the scenario set against OpenTTD's economy.** Until this is
@@ -209,8 +228,10 @@ The binary is found automatically under `.cache/openttd` on both platforms;
    else.
 2. **Prebuilt starting networks.** Five scenarios describe a company that already
    has one, and none of them get it, so they currently test the same thing as
-   `startup_classic`. Building the network through ordinary actions at reset is
-   the obvious route.
+   `startup_classic`. Now that savegames are known to work, the clean route is to
+   build each starting network once through ordinary actions, save it, and ship
+   the `.sav` as the scenario's starting state — which also guarantees the start
+   is a state the agent itself could have reached.
 3. **Running seeds in parallel.** The only speed lever that survived testing.
 4. **Station catchment areas.** The bridge reports waiting cargo and per-cargo
    ratings, but not which industries and towns each station covers, so an agent

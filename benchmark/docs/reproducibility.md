@@ -29,10 +29,64 @@ Three honest qualifications, stated up front rather than buried:
    a provider may still return different output. This is why multi-seed
    aggregation is mandatory rather than optional: a single episode is an anecdote.
 3. **There is no episode replay.** An episode cannot be re-executed from its
-   recorded actions to check that the world agrees, because that would need a
-   portable savegame and OpenTTD has none. `state_digest` is recorded as an empty
-   string in the replay log — a deliberate blank rather than a hash of something
-   that cannot be checked.
+   recorded actions and checked against the world it produced, because the model
+   is not deterministic and OpenTTD's economy is not re-derivable here.
+   `state_digest` is recorded as an empty string in the replay log — a deliberate
+   blank rather than a hash of something nobody can check.
+
+   This is *not* because savegames do not work. They do, and resume uses them;
+   see below.
+
+## Resume
+
+An interrupted episode continues from OpenTTD's own savegame rather than starting
+over. After every completed turn the harness asks the game to save, and records
+the turn position beside it:
+
+```
+episodes/<scenario>/seed-<n>/
+  checkpoint.sav      OpenTTD's savegame
+  checkpoint.json     turn number, date, memory, last turn's feedback, digests
+```
+
+The savegame is written first and the JSON second, so a crash between them leaves
+a savegame with no checkpoint — which reads as "no checkpoint" and restarts the
+episode, rather than as a position pointing into a world that was never written.
+
+Measured against 14.1: `rcon save` writes the file, a server started with `-g` on
+it returns the same date, cash, loan and company, and the GameScript bridge
+reloads with it and answers. `tests/test_openttd.py::TestLiveSavegame` is that
+measurement; if it fails, resume is unsound and should be removed rather than
+patched.
+
+A checkpoint is trusted only when **all** of the following hold. Each guard exists
+because, if it differed, the recorded episode would be two experiments stitched
+together at the seam:
+
+| Check | Why |
+|---|---|
+| Scenario digest matches | Resuming into a changed world blends two experiments |
+| Agent-config digest matches | Memory mode or prompt version changing mid-episode |
+| Provider-config digest matches | Same reason, for the model side |
+| Benchmark and protocol version match | Metric or observation definitions may differ |
+| Pinned OpenTTD version matches | A savegame from another build may load and still play differently |
+| Turn limit unchanged | The agent was told a horizon; changing it mid-episode changes the task |
+| Recorded turns reach the checkpoint | Otherwise there is no transcript position to pair the world with |
+
+Turns recorded *after* the checkpoint are discarded and the replay log truncated:
+they ran, but the world they produced was never saved, so they are re-played from
+the world that was.
+
+The checkpoint also carries the **previous turn's feedback block**, because that
+block belongs to the *next* prompt. A resume that dropped it would send a prompt
+subtly different from the one an uninterrupted run sends — and a model given a
+different prompt may act differently, which is exactly what resume must not
+change.
+
+What resume does not promise is a byte-identical continuation. It cannot: the
+model is re-prompted and models are not deterministic. What it promises is that
+the world, scenario, harness, agent and model on the far side of the seam are the
+same ones as on the near side.
 
 ## What is enforced
 

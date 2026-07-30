@@ -50,9 +50,10 @@ code into [`benchmark/docs/`](benchmark/docs/) — see [metrics.md](benchmark/do
 ## What is claimed, and what is not
 
 **Not claimed: bit-for-bit reproducible episodes.** OpenTTD is deterministic for a
-given binary but not across builds or platforms, its savegames are not portable, so
-a recorded episode cannot be re-executed and checked. `state_digest` is recorded as
-an empty string rather than as a hash of something nobody can verify.
+given binary but not across builds or platforms, and the model is not deterministic
+at all, so a recorded episode cannot be re-executed and checked against the world it
+produced. `state_digest` is recorded as an empty string rather than as a hash of
+something nobody can verify.
 
 **Claimed: everything on the harness side is fixed and recorded**, so when two runs
 differ the difference is attributable to the model or to OpenTTD, not to the
@@ -65,7 +66,13 @@ is why multi-seed aggregation is mandatory rather than optional.
 A run also records **what the scenario asked for and did not get**. OpenTTD's map
 generator does not honour every parameter a scenario can express — it has no way to
 seed a prebuilt network, for instance — and those parameters land in the manifest
-as `unhonoured_scenario_params` instead of being silently dropped. Details in
+as `unhonoured_scenario_params` instead of being silently dropped.
+
+**Interrupted episodes resume** from OpenTTD's own savegame rather than starting
+over, which matters when a turn costs a minute of wall clock. A checkpoint is
+trusted only when the scenario, harness, agent, model and pinned OpenTTD version
+all still match; any mismatch discards it and replays the episode, because the
+alternative is two experiments stitched together at the seam. Details in
 [reproducibility.md](benchmark/docs/reproducibility.md).
 
 ## Running against a real model
@@ -210,7 +217,7 @@ OPENTTD_BENCH_LIVE=1 python -m pytest tests/test_openttd.py -q
 ```
 
 The benchmark itself has **no third-party runtime dependencies** — which is why
-there is a hand-written JSON-Schema subset validator, hand-rolled inline SVG charts
+there is a hand-written JSON-Schema subset validator, a vendored copy of Chart.js
 and a Student-t table instead of SciPy. CI asserts this by importing the package
 with nothing installed.
 
