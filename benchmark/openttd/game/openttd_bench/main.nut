@@ -442,22 +442,22 @@ function OpenTTDBenchBridge::BuildDepots(unused) {
     for (local depot = list.Begin(); !list.IsEnd(); depot = list.Next()) {
         if (!first) out = out + ",";
         first = false;
-        out = out + "{\"tile\":[" + GSMap.GetTileX(depot) + "," + GSMap.GetTileY(depot) +
-              "],\"mode\":\"ROAD\"}";
+        out = out + "{\"depot_id\":" + depot + ",\"tile\":[" + GSMap.GetTileX(depot) +
+              "," + GSMap.GetTileY(depot) + "],\"mode\":\"ROAD\"}";
     }
     local rail = GSDepotList(GSTile.TRANSPORT_RAIL);
     for (local depot = rail.Begin(); !rail.IsEnd(); depot = rail.Next()) {
         if (!first) out = out + ",";
         first = false;
-        out = out + "{\"tile\":[" + GSMap.GetTileX(depot) + "," + GSMap.GetTileY(depot) +
-              "],\"mode\":\"RAIL\"}";
+        out = out + "{\"depot_id\":" + depot + ",\"tile\":[" + GSMap.GetTileX(depot) +
+              "," + GSMap.GetTileY(depot) + "],\"mode\":\"RAIL\"}";
     }
     local water = GSDepotList(GSTile.TRANSPORT_WATER);
     for (local depot = water.Begin(); !water.IsEnd(); depot = water.Next()) {
         if (!first) out = out + ",";
         first = false;
-        out = out + "{\"tile\":[" + GSMap.GetTileX(depot) + "," + GSMap.GetTileY(depot) +
-              "],\"mode\":\"WATER\"}";
+        out = out + "{\"depot_id\":" + depot + ",\"tile\":[" + GSMap.GetTileX(depot) +
+              "," + GSMap.GetTileY(depot) + "],\"mode\":\"WATER\"}";
     }
     return out + "]";
 }

@@ -26,9 +26,6 @@ COMPOSITE_SCORE_VERSION = "CompositeScore-v1"
 #: OpenTTD release the ``openttd`` environment adapter is pinned against.
 OPENTTD_PINNED_VERSION = "14.1"
 
-#: Version of the deterministic reference simulator. Bump on any change to the
-#: simulation rules, because it invalidates previously recorded episodes.
-SIM_VERSION = "1.0.0"
 
 
 def version_manifest() -> dict[str, str]:
@@ -39,5 +36,4 @@ def version_manifest() -> dict[str, str]:
         "prompt_version": DEFAULT_PROMPT_VERSION,
         "composite_score_version": COMPOSITE_SCORE_VERSION,
         "openttd_pinned_version": OPENTTD_PINNED_VERSION,
-        "sim_version": SIM_VERSION,
     }

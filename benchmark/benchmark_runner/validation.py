@@ -9,14 +9,19 @@ dropped:
    station id exist? Is the tile on the map? Can that vehicle kind call there?)
 3. **environment** -- does the world accept it? (Enough cash? Buildable tile?)
 
-The middle stage is the interesting one. It exists because the environment can
-only answer "no", whereas the observation is enough to explain *why* the answer
-will be no, in the agent's own terms. It also means adding a new environment does
-not mean re-implementing the explanations.
+The middle stage is optional, and deliberately so. It exists to turn a terse "no"
+into a reason, which is worth having for an environment whose refusals are bare.
+An environment that already explains itself sets
+:attr:`~benchmark.env.base.Environment.validates_actions` and the stage is
+skipped entirely.
 
-Stage two deliberately does not duplicate everything stage three checks. Where a
-rule needs authoritative world state (terrain, exact catchment overlap), the
-environment is the source of truth and stage two lets it through.
+That switch is not a micro-optimisation. Re-deriving a real game's rules in the
+harness means maintaining a second implementation that can disagree with the one
+that actually decides, and it has to be re-derived for every environment: the
+checks written against the reference simulator assumed its identifier types and
+its depot semantics, and against real OpenTTD they rejected valid actions and
+crashed on well-formed observations. Schema validation still runs for everyone --
+that is a statement about the protocol, not about the game.
 """
 
 from __future__ import annotations
@@ -27,10 +32,10 @@ from typing import Any
 from ..core import schema as schema_mod
 from ..env.actions import ACTIONS, ActionRecord, validate_action
 from ..env.base import ActionOutcome, Environment
-from ..env.constants import VEHICLE_STATION_KINDS
+from ..env.constants import VEHICLE_MODE, VEHICLE_STATION_KINDS
 
 #: Validation stage names, in order.
-STAGES: tuple[str, ...] = ("schema", "semantic", "environment", "accepted")
+STAGES: tuple[str, ...] = ("schema", "environment", "accepted")
 
 
 @dataclass(frozen=True)
@@ -42,6 +47,12 @@ class ValidationResult:
     @property
     def accepted(self) -> bool:
         return self.record.accepted
+
+
+def _mode_of(kind: Any) -> str:
+    """Transport mode for a vehicle kind, for comparisons that should ignore
+    whether a road vehicle happens to be a bus or a truck."""
+    return VEHICLE_MODE.get(str(kind or "").upper(), str(kind or "").upper())
 
 
 class ActionValidator:
@@ -56,9 +67,8 @@ class ActionValidator:
         """Validate and execute ``actions`` in order, returning one record each.
 
         The observation is re-read from the environment after each accepted
-        mutating action so semantic checks see current state -- otherwise building
-        a station and then referring to it in the same turn would be judged
-        against a stale world.
+        mutating action, so an id created earlier in the turn is visible to the
+        actions that follow it.
         """
         records: list[ActionRecord] = []
         current = observation
@@ -88,19 +98,6 @@ class ActionValidator:
                         stage="schema",
                         accepted=False,
                         errors=tuple(str(error) for error in schema_errors),
-                    )
-                )
-                continue
-
-            semantic_errors = self.check_semantics(action, current)
-            if semantic_errors:
-                records.append(
-                    ActionRecord(
-                        index=index,
-                        action=action,
-                        stage="semantic",
-                        accepted=False,
-                        errors=tuple(semantic_errors),
                     )
                 )
                 continue
@@ -159,175 +156,6 @@ class ActionValidator:
                     f"{key} tile [{x}, {y}] is outside the {width}x{height} map"
                 )
         return errors
-
-    # -- per-action semantic checks ----------------------------------------
-
-    def _check_purchase_vehicle(
-        self, action: dict[str, Any], observation: dict[str, Any]
-    ) -> list[str]:
-        errors: list[str] = []
-        depots = {depot["depot_id"]: depot for depot in observation.get("depots", [])}
-        depot = depots.get(action["depot_id"])
-        if depot is None:
-            errors.append(
-                f"no depot with id {action['depot_id']}; existing depots: "
-                f"{sorted(depots) or 'none'}"
-            )
-
-        engines = {engine["engine_id"]: engine for engine in observation.get("available_engines", [])}
-        engine = engines.get(action["engine_id"])
-        if engine is None:
-            errors.append(
-                f"engine {action['engine_id']!r} is not available this year; "
-                f"available: {', '.join(sorted(engines)) or 'none'}"
-            )
-        elif depot is not None and engine["kind"] != depot["kind"]:
-            errors.append(
-                f"engine {engine['engine_id']!r} is a {engine['kind']} but depot "
-                f"{depot['depot_id']} is a {depot['kind']} depot"
-            )
-
-        if engine is not None:
-            errors.extend(self._check_orders(action.get("orders") or [], engine["kind"], observation))
-            count = int(action.get("count", 1))
-            total = engine["cost"] * count
-            cash = int(observation.get("cash", 0))
-            if total > cash:
-                headroom = int(observation.get("max_loan", 0)) - int(observation.get("loan", 0))
-                errors.append(
-                    f"{count} x {engine['engine_id']} costs £{total:,} but only "
-                    f"£{cash:,} is available (loan headroom £{headroom:,})"
-                )
-        return errors
-
-    def _check_modify_orders(
-        self, action: dict[str, Any], observation: dict[str, Any]
-    ) -> list[str]:
-        vehicles = {vehicle["vehicle_id"]: vehicle for vehicle in observation.get("vehicles", [])}
-        vehicle = vehicles.get(action["vehicle_id"])
-        if vehicle is None:
-            return [
-                f"no vehicle with id {action['vehicle_id']}; existing vehicles: "
-                f"{sorted(vehicles) or 'none'}"
-            ]
-        return self._check_orders(action["orders"], vehicle["kind"], observation)
-
-    def _check_orders(
-        self, orders: list[dict[str, Any]], vehicle_kind: str, observation: dict[str, Any]
-    ) -> list[str]:
-        stations = {station["station_id"]: station for station in observation.get("stations", [])}
-        allowed_kinds = VEHICLE_STATION_KINDS.get(vehicle_kind, ())
-        errors: list[str] = []
-        for position, order in enumerate(orders):
-            station = stations.get(order["station_id"])
-            if station is None:
-                errors.append(
-                    f"order {position} refers to station {order['station_id']}, which does not "
-                    f"exist; existing stations: {sorted(stations) or 'none'}"
-                )
-                continue
-            if station["kind"] not in allowed_kinds:
-                errors.append(
-                    f"order {position}: a {vehicle_kind} cannot call at station "
-                    f"{station['station_id']} ({station['name']}, kind {station['kind']}); "
-                    f"it needs one of {', '.join(allowed_kinds)}"
-                )
-        distinct = {order["station_id"] for order in orders}
-        if orders and len(distinct) < 2:
-            errors.append(
-                "a route needs at least two distinct stations to earn revenue; "
-                f"got {len(distinct)}"
-            )
-        return errors
-
-    def _check_sell_vehicle(self, action: dict[str, Any], observation: dict[str, Any]) -> list[str]:
-        return self._require_vehicle(action["vehicle_id"], observation)
-
-    def _check_send_vehicle_to_depot(
-        self, action: dict[str, Any], observation: dict[str, Any]
-    ) -> list[str]:
-        return self._require_vehicle(action["vehicle_id"], observation)
-
-    def _check_start_stop_vehicle(
-        self, action: dict[str, Any], observation: dict[str, Any]
-    ) -> list[str]:
-        return self._require_vehicle(action["vehicle_id"], observation)
-
-    def _check_rename_station(
-        self, action: dict[str, Any], observation: dict[str, Any]
-    ) -> list[str]:
-        stations = {station["station_id"] for station in observation.get("stations", [])}
-        if action["station_id"] not in stations:
-            return [
-                f"no station with id {action['station_id']}; existing stations: "
-                f"{sorted(stations) or 'none'}"
-            ]
-        return []
-
-    def _check_take_loan(self, action: dict[str, Any], observation: dict[str, Any]) -> list[str]:
-        headroom = int(observation.get("max_loan", 0)) - int(observation.get("loan", 0))
-        if headroom <= 0:
-            return [f"the loan is already at its maximum of £{observation.get('max_loan', 0):,}"]
-        if action["amount"] > headroom:
-            return [f"can only borrow £{headroom:,} more"]
-        return []
-
-    def _check_repay_loan(self, action: dict[str, Any], observation: dict[str, Any]) -> list[str]:
-        loan = int(observation.get("loan", 0))
-        cash = int(observation.get("cash", 0))
-        errors: list[str] = []
-        if action["amount"] > loan:
-            errors.append(f"the outstanding loan is only £{loan:,}")
-        if action["amount"] > cash:
-            errors.append(f"repaying £{action['amount']:,} needs more than the £{cash:,} in cash")
-        return errors
-
-    def _check_build_signal(self, action: dict[str, Any], observation: dict[str, Any]) -> list[str]:
-        # Whether a tile carries track is authoritative world state, not visible
-        # in the observation, so this is left to the environment.
-        return []
-
-    def _check_build_bridge(self, action: dict[str, Any], observation: dict[str, Any]) -> list[str]:
-        return self._check_span(action)
-
-    def _check_build_tunnel(self, action: dict[str, Any], observation: dict[str, Any]) -> list[str]:
-        return self._check_span(action)
-
-    @staticmethod
-    def _check_span(action: dict[str, Any]) -> list[str]:
-        start, end = action["from"], action["to"]
-        if start == end:
-            return ["a bridge or tunnel needs two different endpoints"]
-        if start[0] != end[0] and start[1] != end[1]:
-            return [
-                f"{start} and {end} must share a row or a column; "
-                "bridges and tunnels cannot run diagonally"
-            ]
-        return []
-
-    def _check_build_rail(self, action: dict[str, Any], observation: dict[str, Any]) -> list[str]:
-        return self._check_line(action)
-
-    def _check_build_road(self, action: dict[str, Any], observation: dict[str, Any]) -> list[str]:
-        return self._check_line(action)
-
-    @staticmethod
-    def _check_line(action: dict[str, Any]) -> list[str]:
-        start, end = action["from"], action["to"]
-        dx, dy = end[0] - start[0], end[1] - start[1]
-        if dx != 0 and dy != 0 and abs(dx) != abs(dy):
-            return [
-                f"{start} and {end} are not aligned on a row, column or 45-degree diagonal; "
-                "lay track as a sequence of straight segments"
-            ]
-        return []
-
-    @staticmethod
-    def _require_vehicle(vehicle_id: int, observation: dict[str, Any]) -> list[str]:
-        ids = {vehicle["vehicle_id"] for vehicle in observation.get("vehicles", [])}
-        if vehicle_id not in ids:
-            return [f"no vehicle with id {vehicle_id}; existing vehicles: {sorted(ids) or 'none'}"]
-        return []
 
 
 def describe_record(record: ActionRecord) -> str:

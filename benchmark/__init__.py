@@ -19,7 +19,6 @@ from .version import (
     BENCHMARK_VERSION,
     COMPOSITE_SCORE_VERSION,
     PROTOCOL_VERSION,
-    SIM_VERSION,
     version_manifest,
 )
 
@@ -32,6 +31,5 @@ __all__ = [
     "__version__",
     "COMPOSITE_SCORE_VERSION",
     "PROTOCOL_VERSION",
-    "SIM_VERSION",
     "version_manifest",
 ]

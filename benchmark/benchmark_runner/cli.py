@@ -51,18 +51,6 @@ def build_parser() -> argparse.ArgumentParser:
     run.add_argument("--fail-fast", action="store_true", help="stop on the first episode failure")
     run.add_argument("--quiet", action="store_true", help="suppress progress output")
 
-    # -- verify ------------------------------------------------------------
-    verify = subparsers.add_parser(
-        "verify", help="replay recorded episodes and confirm they reproduce bit-for-bit"
-    )
-    verify.add_argument("path", help="a run directory or a single episode directory")
-    verify.add_argument(
-        "--lenient",
-        action="store_true",
-        help="compare state digests only; do not require every action to be re-accepted",
-    )
-    verify.add_argument("--json", action="store_true", help="emit machine-readable output")
-
     # -- dashboard ---------------------------------------------------------
     dashboard = subparsers.add_parser("dashboard", help="build the cross-run dashboard/leaderboard")
     dashboard.add_argument("results_dir", help="directory containing run subdirectories")
@@ -92,7 +80,6 @@ def main(argv: Sequence[str] | None = None) -> int:
     try:
         handler = {
             "run": _cmd_run,
-            "verify": _cmd_verify,
             "dashboard": _cmd_dashboard,
             "replay": _cmd_replay,
             "list": _cmd_list,
@@ -201,46 +188,6 @@ def _config_from_args(args: argparse.Namespace) -> RunConfig:
 
 
 # ==========================================================================
-# verify
-# ==========================================================================
-
-
-def _cmd_verify(args: argparse.Namespace) -> int:
-    from ..replay.reconstruct import reconstruct, reconstruct_run
-
-    path = Path(args.path)
-    strict = not args.lenient
-    if (path / "turns").is_dir() or (path / "episode.json").exists():
-        results = [reconstruct(path, strict=strict)]
-    else:
-        results = reconstruct_run(path, strict=strict)
-
-    if not results:
-        print(f"no replayable episodes found under {path}", file=sys.stderr)
-        return 2
-
-    if args.json:
-        print(dumps([result.to_dict() for result in results], indent=2))
-    else:
-        for result in results:
-            print(result.summary())
-
-    failed = [result for result in results if not result.ok]
-    unverified = [result for result in results if result.unverified]
-    if not args.json:
-        print()
-        print(
-            f"{len(results) - len(failed)}/{len(results)} episodes reproduced exactly"
-            + (f"; {len(unverified)} unverifiable" if unverified else "")
-        )
-    return 1 if failed else 0
-
-
-# ==========================================================================
-# dashboard / replay / listings
-# ==========================================================================
-
-
 def _cmd_dashboard(args: argparse.Namespace) -> int:
     from ..dashboard.build import build
 

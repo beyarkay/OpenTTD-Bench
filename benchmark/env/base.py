@@ -131,6 +131,18 @@ class Environment(abc.ABC):
 
     # -- determinism / resume --------------------------------------------
 
+    #: Whether this environment rejects invalid actions with an explanation good
+    #: enough to hand back to the agent unaided.
+    #:
+    #: When true the harness skips its *semantic* pre-checks and lets the
+    #: environment be the authority. Those pre-checks exist only to turn a terse
+    #: "no" into a reason, and re-deriving a real game's rules in Python to do it
+    #: is both a large amount of duplicated logic and a reliable source of bugs:
+    #: every semantic check is a second implementation that can disagree with the
+    #: one that actually decides. Schema validation still runs -- that is about
+    #: the protocol, not the game.
+    validates_actions: bool = False
+
     #: Whether :meth:`snapshot` and :meth:`restore` actually work. An environment
     #: that cannot checkpoint is still perfectly usable -- it simply cannot be
     #: resumed -- and saying so here lets the runner skip checkpointing instead of

@@ -271,6 +271,16 @@ class TestRetries:
                 anthropic(server).generate(MESSAGES, PARAMS)
 
 
+@pytest.fixture
+def _stub_environment(monkeypatch):
+    """These tests drive the provider over HTTP; the game is not the subject."""
+    import benchmark.benchmark_runner.runner as runner_module
+    from stub_environment import StubEnvironment
+
+    monkeypatch.setattr(runner_module, "create_environment", lambda **_: StubEnvironment())
+
+
+@pytest.mark.usefixtures("_stub_environment")
 class TestEpisodeAgainstAModelShapedServer:
     """A whole episode driven over HTTP, which is the closest thing to a real run
     that does not need credentials."""

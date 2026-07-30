@@ -79,6 +79,17 @@ def vehicle_kind(vehicle_type: int, cargo: str) -> str:
     return MODE_TO_VEHICLE_KIND[mode]
 
 
+def vehicle_kind_for_mode(mode: str, cargo: str) -> str:
+    """Benchmark vehicle kind for a transport mode and the cargo carried.
+
+    Road covers two kinds, so the cargo decides: a passenger or mail road vehicle
+    is a bus, anything else a truck.
+    """
+    if mode == "ROAD":
+        return "BUS" if cargo_id(cargo) in ("PASS", "MAIL") else "TRUCK"
+    return MODE_TO_VEHICLE_KIND.get(mode, "TRUCK")
+
+
 def unknown_cargo_labels(labels: list[str]) -> list[str]:
     """Labels this build reported that the benchmark has no identifier for.
 

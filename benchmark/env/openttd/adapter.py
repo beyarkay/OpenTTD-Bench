@@ -39,7 +39,14 @@ from ..base import ActionOutcome, Environment, EnvironmentError_, TurnReport
 from .admin_client import AdminClient
 from .admin_protocol import UpdateFrequency, UpdateType
 from .process import OpenTTDServer, ServerConfig, discover_binary
-from .vocabulary import TERRAIN_CODE_TO_NAME, cargo_id, cargo_map, vehicle_kind
+from .vocabulary import (
+    MODE_TO_VEHICLE_KIND,
+    TERRAIN_CODE_TO_NAME,
+    cargo_id,
+    cargo_map,
+    vehicle_kind,
+    vehicle_kind_for_mode,
+)
 
 #: Actions the GameScript bridge currently implements. Anything else is rejected
 #: with an explanation rather than silently dropped, so a run against this
@@ -60,6 +67,11 @@ class OpenTTDEnvironment(Environment):
     #: it, :meth:`reset` refuses, because producing leaderboard numbers from an
     #: unverified loop would undermine every comparison in the report.
     allow_preview: bool = False
+
+    #: OpenTTD reports refusals in its own terms -- "tile (15, 40) is water; use
+    #: BuildBridge to cross it" -- which is better feedback than a pre-check
+    #: could synthesise, and it is the authority on its own rules besides.
+    validates_actions: bool = True
 
     #: OpenTTD savegames are not portable across builds, so a checkpoint could not
     #: honestly promise a resumable episode. The runner skips checkpointing rather
@@ -377,7 +389,7 @@ class OpenTTDEnvironment(Environment):
             "goal": getattr(self._scenario, "goal", ""),
             "vehicles": [self._vehicle_view(v) for v in state.get("vehicles") or []],
             "stations": [self._station_view(s) for s in state.get("stations") or []],
-            "depots": list(state.get("depots") or []),
+            "depots": [self._depot_view(d) for d in state.get("depots") or []],
             "industries": [self._industry_view(i) for i in state.get("industries") or []],
             "towns": list(state.get("towns") or []),
             "competitors": list(state.get("competitors") or []),
@@ -423,6 +435,23 @@ class OpenTTDEnvironment(Environment):
         }
 
     @staticmethod
+    def _depot_view(depot: dict[str, Any]) -> dict[str, Any]:
+        """A depot in the benchmark's vocabulary.
+
+        OpenTTD addresses depots by tile and has no separate id, so the tile index
+        is the identity; ``tile`` is kept alongside because the bridge's action
+        path needs it. ``kind`` is the vehicle kind the depot serves, which the
+        semantic validator compares against the engine being bought.
+        """
+        mode = str(depot.get("mode", "ROAD"))
+        return {
+            "depot_id": depot.get("depot_id"),
+            "kind": MODE_TO_VEHICLE_KIND.get(mode, "TRUCK"),
+            "mode": mode,
+            "tile": depot.get("tile"),
+        }
+
+    @staticmethod
     def _industry_view(industry: dict[str, Any]) -> dict[str, Any]:
         return {
             "industry_id": industry.get("industry_id"),
@@ -437,17 +466,38 @@ class OpenTTDEnvironment(Environment):
 
     @staticmethod
     def _engine_view(engine: dict[str, Any]) -> dict[str, Any]:
+        mode = str(engine.get("mode") or "ROAD")
+        cargo = cargo_id(engine.get("cargo", ""))
         return {
             "engine_id": engine.get("engine_id"),
             "name": engine.get("name", ""),
-            "mode": engine.get("mode"),
-            "cargo": cargo_id(engine.get("cargo", "")),
+            "mode": mode,
+            # The semantic validator matches an engine's kind against the depot's,
+            # so an engine without one crashes the turn rather than being checked.
+            "kind": vehicle_kind_for_mode(mode, cargo),
+            "cargo": cargo,
             "capacity": engine.get("capacity"),
             "max_speed": engine.get("max_speed"),
             "cost": engine.get("cost"),
             "running_cost": engine.get("running_cost"),
             "reliability": engine.get("reliability"),
         }
+
+    def _resolve_ids(self, action: dict[str, Any]) -> dict[str, Any]:
+        """Turn benchmark ids into the tiles the bridge builds with.
+
+        The action vocabulary refers to a depot by id, but OpenTTD addresses
+        depots by tile and has no separate identifier -- so an action naming a
+        depot arrives at the bridge with nothing to act on unless the tile is
+        attached here.
+        """
+        depot_id = action.get("depot_id")
+        if depot_id is None or "tile" in action:
+            return action
+        for depot in self.observe().get("depots") or []:
+            if depot.get("depot_id") == depot_id:
+                return {**action, "tile": depot.get("tile")}
+        return action
 
     def apply(self, action: dict[str, Any]) -> ActionOutcome:
         name = action.get("action", "")
@@ -456,7 +506,7 @@ class OpenTTDEnvironment(Environment):
                 f"the OpenTTD bridge does not yet implement {name!r}. "
                 f"Implemented: {', '.join(sorted(BRIDGE_ACTIONS))}"
             )
-        self._send({"cmd": "actions", "batch": [action]})
+        self._send({"cmd": "actions", "batch": [self._resolve_ids(action)]})
         reply = self._collect("results")
         results = reply.get("results") or []
         if not results:
@@ -527,7 +577,10 @@ class OpenTTDEnvironment(Environment):
     # -- snapshots consumed by the metric layer ---------------------------
 
     def financial_snapshot(self) -> dict[str, Any]:
-        state = self._state
+        # Reads the ``finance`` block the bridge sends. It used to read these keys
+        # off the top level, which silently reported every financial metric as
+        # zero -- an episode looked like it earned and spent nothing at all.
+        state = self._state.get("finance") or {}
         revenue = int(state.get("income", 0) or 0)
         costs = int(state.get("expenses", 0) or 0)
         return {

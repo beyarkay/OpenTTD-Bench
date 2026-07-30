@@ -256,7 +256,10 @@ ACTIONS: dict[str, ActionSpec] = {
             "available in the current year and match the depot's mode.",
             {
                 "depot_id": _ID,
-                "engine_id": {"type": "string", "minLength": 1, "maxLength": 48},
+                # An OpenTTD engine id is an integer. It was a string when the ids
+            # came from a simulator's catalogue, and the mismatch rejected every
+            # purchase the agent ever attempted.
+            "engine_id": {"type": "integer", "minimum": 0},
                 "orders": {
                     "type": "array",
                     "description": "Repeating schedule; needs at least two distinct stops to earn.",

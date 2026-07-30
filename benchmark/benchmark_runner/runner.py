@@ -9,15 +9,10 @@ The loop for one turn is deliberately linear and fully recorded:
 5. validate and execute each action through the three-stage validator
 6. advance simulated time by one turn
 7. snapshot metrics, write the six artefacts, append to the replay log
-8. checkpoint, so the episode can resume from exactly here
 
-Resume correctness is the subtle part. A checkpoint is only trusted when the
-scenario digest, agent-config digest and provider digest all match the current
-run, because resuming an episode into a different configuration would produce a
-result that is a blend of two experiments while claiming to be one. Partially
-written turn directories are discarded and the replay log is truncated to the
-checkpointed turn, so the on-disk record always describes exactly one coherent
-episode.
+There is no resume. OpenTTD savegames are not portable across builds, so a
+checkpoint could not honestly promise that a continued episode ran in the same
+world as the one it interrupted. An interrupted run starts over.
 """
 
 from __future__ import annotations
@@ -65,13 +60,11 @@ class EpisodeResult:
     metrics: dict[str, float] = field(default_factory=dict)
     metric_errors: dict[str, str] = field(default_factory=dict)
     composite: dict[str, Any] = field(default_factory=dict)
-    resumed_from_turn: int = 0
 
     def to_dict(self) -> dict[str, Any]:
         return {
             "scenario_id": self.scenario_id,
             "seed": self.seed,
-            "resumed_from_turn": self.resumed_from_turn,
             "metrics": self.metrics,
             "metric_errors": self.metric_errors,
             "composite": self.composite,
@@ -127,7 +120,7 @@ class BenchmarkRunner:
                 "template_digest": self.prompts.template_digest,
             },
             "environment": {
-                "name": self.config.environment or "(from scenario)",
+                "name": "openttd",
                 "options": dict(self.config.environment_options),
             },
             "scenarios": [
@@ -164,16 +157,6 @@ class BenchmarkRunner:
 
     def _seeds_for(self, scenario: Scenario) -> tuple[int, ...]:
         return tuple(self.config.seeds) if self.config.seeds else scenario.seeds
-
-    def _environment_name(self, scenario: Scenario) -> str:
-        """Which environment an episode runs in.
-
-        The run config wins when it names one, so ``--environment openttd`` does
-        what it says; otherwise the scenario's own declaration is honoured. The
-        previous order meant a scenario default always won and the flag silently
-        did nothing.
-        """
-        return self.config.environment or scenario.environment or "sim"
 
     def _turns_for(self, scenario: Scenario) -> int:
         return self.config.max_turns or scenario.total_turns
@@ -258,9 +241,7 @@ class BenchmarkRunner:
             return self._load_completed(paths)
 
         total_turns = self._turns_for(scenario)
-        environment = create_environment(
-            self._environment_name(scenario), **self.config.environment_options
-        )
+        environment = create_environment(**self.config.environment_options)
         memory = AgentMemory(
             mode=self.config.agent.memory_mode,
             budget_tokens=self.config.agent.memory_budget_tokens,
@@ -269,74 +250,22 @@ class BenchmarkRunner:
 
         effective_scenario = _ScenarioView(scenario, total_turns)
         turn_records: list[TurnData] = []
-        start_turn = 0
         initial_financial: dict[str, Any] = {}
-        resumed_feedback: TurnFeedback | None = None
 
-        # Checkpointing needs both a request and an environment that can honour it.
-        # Real OpenTTD cannot: its savegames are not portable, so a checkpoint would
-        # promise a resumable episode it could not deliver.
-        checkpointing = self.config.resume and environment.supports_checkpointing
-        if self.config.resume and not checkpointing:
-            self._progress(
-                f"{label}: {environment.name} cannot checkpoint, so this episode "
-                "runs without resume support"
-            )
-
-        checkpoint = self.artifacts.read_checkpoint(paths) if checkpointing else None
-        checkpoint_turn = int(checkpoint["turns_completed"]) if checkpoint else 0
-        recorded_turns = self.artifacts.completed_turns(paths)
-        if checkpoint and recorded_turns < checkpoint_turn:
-            # The world snapshot in the checkpoint describes turn
-            # ``checkpoint_turn``. If the artefacts for that turn are missing, the
-            # snapshot cannot be paired with any turn we could resume from --
-            # continuing would silently graft a later world onto an earlier
-            # transcript. ``turn.json`` is written before the checkpoint, so this
-            # only happens if artefacts were removed after the fact.
-            self._progress(
-                f"{label}: checkpoint claims {checkpoint_turn} turns but only "
-                f"{recorded_turns} are recorded; restarting episode"
-            )
-            checkpoint = None
-
-        if checkpoint and self._checkpoint_is_usable(checkpoint, scenario):
-            start_turn = checkpoint_turn
-            # Discard any turn recorded after the checkpoint: those turns ran, but
-            # the world they produced was never checkpointed.
-            self.artifacts.discard_turns_after(paths, start_turn)
-            self.artifacts.truncate_replay(paths, start_turn)
-
-            environment.reset(effective_scenario, seed)
-            environment.restore(checkpoint["environment"])
-            memory.restore(checkpoint["memory"])
-            initial_financial = dict(checkpoint["initial_financial"])
-            # The feedback block belongs to the *next* prompt, so a resume that
-            # dropped it would send a subtly different prompt than the run that
-            # continued straight through -- and a model given a different prompt
-            # may act differently, which is precisely what resume must not change.
-            resumed_feedback = (
-                TurnFeedback.from_dict(checkpoint["feedback"])
-                if checkpoint.get("feedback")
-                else None
-            )
-            turn_records = self._load_turn_records(paths, start_turn)
-            self._progress(f"{label}: resuming from turn {start_turn}")
-        else:
-            if checkpoint:
-                self._progress(f"{label}: checkpoint incompatible, restarting episode")
-            for stale in (paths.replay_file,):
-                if stale.exists():
-                    stale.unlink()
-            self.artifacts.discard_turns_after(paths, 0)
-            environment.reset(effective_scenario, seed)
-            initial_financial = self._financial_snapshot(environment)
+        # A fresh episode every time; see the module docstring on resume.
+        for stale in (paths.replay_file,):
+            if stale.exists():
+                stale.unlink()
+        self.artifacts.discard_turns_after(paths, 0)
+        environment.reset(effective_scenario, seed)
+        initial_financial = self._financial_snapshot(environment)
 
         episode_started = time.monotonic()
-        feedback: TurnFeedback | None = resumed_feedback
+        feedback: TurnFeedback | None = None
         termination = "turn_limit"
 
         try:
-            for turn_index in range(start_turn, total_turns):
+            for turn_index in range(total_turns):
                 turn_number = turn_index + 1
                 record, feedback, done, reason = self._run_turn(
                     environment=environment,
@@ -348,22 +277,6 @@ class BenchmarkRunner:
                     feedback=feedback,
                 )
                 turn_records.append(record)
-                if checkpointing:
-                    self.artifacts.write_checkpoint(
-                        paths,
-                        {
-                            "turns_completed": turn_number,
-                            "scenario_digest": scenario.digest,
-                            "agent_config_digest": self.config.agent.digest,
-                            "provider_config_digest": self.provider.config_digest(),
-                            "benchmark_version": BENCHMARK_VERSION,
-                            "protocol_version": PROTOCOL_VERSION,
-                            "initial_financial": initial_financial,
-                            "environment": environment.snapshot(),
-                            "memory": memory.snapshot(),
-                            "feedback": feedback.to_dict() if feedback else None,
-                        },
-                    )
                 if done:
                     termination = reason or "done"
                     self._progress(f"{label}: ended early at turn {turn_number} ({termination})")
@@ -389,7 +302,6 @@ class BenchmarkRunner:
             metrics=values,
             metric_errors=errors,
             composite=compute_composite(values).to_dict(),
-            resumed_from_turn=start_turn,
         )
         self.artifacts.write_episode(paths, result.to_dict())
         self._progress(
@@ -499,12 +411,10 @@ class BenchmarkRunner:
                     if not record.accepted
                 ],
                 # The digest is derived from a snapshot, so an environment that
-                # cannot checkpoint cannot produce one. Recording an empty string
-                # is what `verify` reads as "unverified", which is the truth --
                 # far better than inventing a digest nothing can check.
-                "state_digest": (
-                    environment.state_digest() if environment.supports_checkpointing else ""
-                ),
+                # No digest: reproducing a recorded episode would need a portable
+                # savegame, which OpenTTD does not have.
+                "state_digest": "",
             },
         )
 
@@ -599,38 +509,6 @@ class BenchmarkRunner:
 
     # -- resume support ----------------------------------------------------
 
-    def _checkpoint_is_usable(self, checkpoint: dict[str, Any], scenario: Scenario) -> bool:
-        """Whether a checkpoint belongs to exactly this experiment."""
-        expected = {
-            "scenario_digest": scenario.digest,
-            "agent_config_digest": self.config.agent.digest,
-            "provider_config_digest": self.provider.config_digest(),
-            "benchmark_version": BENCHMARK_VERSION,
-            "protocol_version": PROTOCOL_VERSION,
-        }
-        for key, value in expected.items():
-            if checkpoint.get(key) != value:
-                self._progress(
-                    f"  checkpoint rejected: {key} was {checkpoint.get(key)!r}, expected {value!r}"
-                )
-                return False
-        if "environment" not in checkpoint or "memory" not in checkpoint:
-            return False
-
-        # The world snapshot and the turn counter must agree. They are written
-        # together, so disagreement means the file was edited or two writes were
-        # interleaved -- and resuming would replay the wrong number of turns
-        # against the wrong world, which no later check would catch.
-        claimed = int(checkpoint.get("turns_completed", 0))
-        snapshot_turn = checkpoint["environment"].get("turn")
-        if snapshot_turn is not None and int(snapshot_turn) != claimed:
-            self._progress(
-                f"  checkpoint rejected: claims {claimed} turns but its world is at "
-                f"turn {snapshot_turn}"
-            )
-            return False
-        return True
-
     def _load_turn_records(self, paths: EpisodePaths, turns: int) -> list[TurnData]:
         records: list[TurnData] = []
         for turn in range(1, turns + 1):
@@ -649,7 +527,6 @@ class BenchmarkRunner:
             metrics=dict(data.get("metrics") or {}),
             metric_errors=dict(data.get("metric_errors") or {}),
             composite=dict(data.get("composite") or {}),
-            resumed_from_turn=int(data.get("resumed_from_turn", 0)),
         )
 
     # -- summary and report ------------------------------------------------
