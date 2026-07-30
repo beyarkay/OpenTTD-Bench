@@ -81,6 +81,29 @@ class TestActionRegistry:
         # the action is still rejected.
         assert "did you mean" in joined.lower()
 
+    def test_a_mode_kind_mix_up_is_told_the_right_value(self):
+        """The action set carries two overlapping vocabularies -- depots take a
+        vehicle kind, bridges take a transport mode -- and a real model tripped
+        over it three times in one episode. Listing the legal values was not
+        enough; the rejection now names the one that was meant."""
+        errors = validate_action(
+            {"action": "BuildBridge", "from": [1, 1], "to": [1, 3], "mode": "BUS"}
+        )
+        assert errors
+        assert "the mode you want is ROAD" in errors[0].message
+
+        errors = validate_action({"action": "BuildDepot", "tile": [5, 5], "kind": "ROAD"})
+        assert errors
+        assert "the kind you want is BUS or TRUCK" in errors[0].message
+
+    def test_a_genuinely_unknown_value_gets_no_invented_hint(self):
+        errors = validate_action(
+            {"action": "BuildBridge", "from": [1, 1], "to": [1, 3], "mode": "TELEPORT"}
+        )
+        assert errors
+        assert "must be one of" in errors[0].message
+        assert "you want" not in errors[0].message
+
     def test_missing_required_fields_name_the_field(self):
         errors = validate_action({"action": "BuildStation"})
         assert any("kind" in str(error) or "tile" in str(error) for error in errors)

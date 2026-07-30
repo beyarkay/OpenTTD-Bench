@@ -26,8 +26,14 @@ MESSAGES = [
     Message(role="user", content="<state>{}</state>"),
 ]
 
-#: Options each provider needs to be constructible without network or env vars.
-CONSTRUCTOR_OPTIONS = {"local": {"base_url": "http://127.0.0.1:8000"}}
+#: Options each provider needs to be constructible without network, env vars, or
+#: a particular binary being installed. The codex adapter checks that its CLI
+#: exists, so the generic interface test points it at one that always does --
+#: nothing here executes it.
+CONSTRUCTOR_OPTIONS = {
+    "local": {"base_url": "http://127.0.0.1:8000"},
+    "codex": {"binary": "/bin/sh"},
+}
 
 
 def any_provider(name: str, model: str = "test-model", **options):

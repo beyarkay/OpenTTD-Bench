@@ -432,7 +432,60 @@ def validate_action(action: Any) -> list[schema_mod.SchemaError]:
             message += f"; did you mean {suggestion!r}?"
         return [schema_mod.SchemaError("/action", message)]
 
-    return schema_mod.validate(action, ACTIONS[name].schema)
+    return [
+        _explain_vocabulary(error, action)
+        for error in schema_mod.validate(action, ACTIONS[name].schema)
+    ]
+
+
+#: Vehicle and station vocabulary mapped onto transport modes.
+#:
+#: The action set carries two overlapping vocabularies: a depot is specified by
+#: *vehicle kind* (``kind: BUS``) while a bridge is specified by *transport mode*
+#: (``mode: ROAD``). An agent that has just built a bus depot naturally writes
+#: ``mode: BUS`` for the bridge that serves it. That is a trap in this schema
+#: rather than a failure of reasoning, so the rejection names the right value
+#: instead of only listing the legal ones.
+_KIND_TO_MODE: dict[str, str] = {
+    "BUS": "ROAD",
+    "TRUCK": "ROAD",
+    "TRAIN": "RAIL",
+    "SHIP": "WATER",
+    "AIRCRAFT": "AIR",
+    "AIRPORT": "AIR",
+    "DOCK": "WATER",
+}
+
+#: The reverse, for actions that want a vehicle kind and were given a mode.
+_MODE_TO_KINDS: dict[str, str] = {
+    "ROAD": "BUS or TRUCK",
+    "RAIL": "TRAIN",
+    "WATER": "SHIP",
+    "AIR": "AIRCRAFT",
+}
+
+
+def _explain_vocabulary(
+    error: schema_mod.SchemaError, action: dict[str, Any]
+) -> schema_mod.SchemaError:
+    """Add the missing half of a mode/kind mix-up to an enum rejection."""
+    field = error.pointer.lstrip("/")
+    if field not in ("mode", "kind") or "must be one of" not in error.message:
+        return error
+
+    supplied = action.get(field)
+    if not isinstance(supplied, str):
+        return error
+    supplied = supplied.upper()
+
+    hint = ""
+    if field == "mode" and supplied in _KIND_TO_MODE:
+        hint = f"; {supplied} is a vehicle or station kind — the mode you want is {_KIND_TO_MODE[supplied]}"
+    elif field == "kind" and supplied in _MODE_TO_KINDS:
+        hint = f"; {supplied} is a transport mode — the kind you want is {_MODE_TO_KINDS[supplied]}"
+    if not hint:
+        return error
+    return schema_mod.SchemaError(error.pointer, error.message + hint)
 
 
 def _closest_action_name(name: str) -> str | None:

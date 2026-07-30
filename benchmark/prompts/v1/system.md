@@ -75,9 +75,23 @@ itself. An invalid action is rejected with an explanation and the remaining
 actions still run. Build ordering therefore matters: a station must exist before
 a vehicle can be ordered to call at it.
 
-Ids returned by earlier actions in the *same* turn are not available to later
-actions in that turn -- you will see them in the next observation. Build
-infrastructure one turn, then staff it the next.
+The world is re-read after each accepted action, so an id created earlier in a
+turn *is* usable later in the same turn: you may build a station and then order a
+vehicle to call at it in one reply. What you cannot do is refer to an id nothing
+has created yet.
+
+## Two vocabularies, and how to keep them straight
+
+Some actions take a **kind** (a vehicle or station), others take a **mode** (a
+transport network). They are not interchangeable, and mixing them is the single
+most common rejected action:
+
+| Field | Used by | Values |
+|---|---|---|
+| `kind` | `BuildStation`, `BuildDepot`, `PurchaseVehicle` | `TRAIN`, `BUS`, `TRUCK`, `AIRCRAFT`, `SHIP` (stations also `RAIL`, `AIRPORT`, `DOCK`) |
+| `mode` | `BuildBridge`, `BuildTunnel` | `RAIL`, `ROAD` |
+
+So a bridge carrying buses or trucks is `"mode": "ROAD"`, never `"BUS"`.
 
 ## Available actions
 
