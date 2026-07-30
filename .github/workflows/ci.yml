@@ -88,25 +88,7 @@ jobs:
           done
 
       - name: The recorded transcript matches the script
-        run: |
-          python - <<'PY'
-          import pathlib
-          from benchmark.core.jsonio import read_json
-
-          episode = sorted(pathlib.Path("ci-results").glob("*/episodes/*/seed-0"))[0]
-          first = read_json(episode / "turns" / "turn-0001" / "parsed_actions.json")
-          names = [entry["action"]["action"] for entry in first["validation"]]
-          assert names == ["TakeLoan", "NotARealAction"], names
-          assert first["validation"][0]["accepted"] is True
-          assert first["validation"][1]["accepted"] is False
-          assert "NotARealAction" in first["validation"][1]["errors"][0]
-
-          # Turn 2's scripted reply is prose; the repair retry supplies JSON, and
-          # both calls must be counted rather than the failure being hidden.
-          second = read_json(episode / "turns" / "turn-0002" / "turn.json")
-          assert second["provider_calls"] == 2, second["provider_calls"]
-          print("scripted transcript recorded exactly as written")
-          PY
+        run: python scripts/check_scripted_transcript.py ci-results
 
       # The heuristic baseline plays using only the text of the prompt. If it can
       # play, the prompt contains everything an agent needs and there is no hidden
@@ -117,6 +99,7 @@ jobs:
           for run in ci-openttd/*/; do
             python scripts/check_run.py "$run"
           done
+
 
       - name: Build the dashboard
         run: python -m benchmark dashboard ci-results --output-dir ci-site
@@ -189,41 +172,7 @@ jobs:
           for run in ci-llm/*/; do
             python scripts/check_run.py "$run"
           done
-          python - <<'PY'
-          import pathlib
-          from benchmark.core.jsonio import read_json
-
-          run = sorted(pathlib.Path("ci-llm").glob("*/"))[0]
-          summary = read_json(run / "run_summary.json")
-          manifest = summary["manifest"]
-
-          # The manifest must record what was actually negotiated, not what was asked
-          # for: several current models reject sampling parameters outright.
-          capabilities = manifest["provider"]["capabilities"]
-          print("capabilities:", capabilities)
-          assert manifest["provider"]["provider"] == "anthropic"
-
-          episode = sorted(run.glob("episodes/*/seed-*"))[0]
-          turns = sorted((episode / "turns").glob("turn-*"))
-          assert turns, "no turns recorded"
-
-          parsed_ok = 0
-          actions = 0
-          for turn in turns:
-              record = read_json(turn / "turn.json")
-              parsed_ok += bool(record["parse_ok"])
-              actions += len(read_json(turn / "parsed_actions.json").get("validation") or [])
-              assert record["usage"]["output_tokens"] > 0, f"{turn}: no output tokens"
-              assert (turn / "response.txt").read_text().strip(), f"{turn}: empty response"
-
-          print(f"{parsed_ok}/{len(turns)} turns parsed, {actions} actions proposed")
-          # A model that never produces a usable reply means the prompt, the parser
-          # or the provider adapter is broken -- exactly what this job is for.
-          assert parsed_ok > 0, "the model never produced a parseable response"
-          assert summary["cost_usd"] >= 0
-          print(f"cost ${summary['cost_usd']:.4f}, "
-                f"{summary['usage']['total_tokens']} tokens")
-          PY
+          python scripts/check_model_played.py ci-llm --provider anthropic
 
       - name: Upload the model trace
         if: always() && steps.key.outputs.available == 'true'
@@ -246,31 +195,6 @@ jobs:
       - name: Exported schemas are valid JSON
         run: |
           python -m benchmark export-schema ci-schemas
-          python -c "
-          import json, pathlib
-          files = sorted(pathlib.Path('ci-schemas').glob('*.json'))
-          assert files, 'no schemas were exported'
-          for path in files:
-              json.loads(path.read_text())
-          print(f'{len(files)} schema file(s) valid')
-          "
+          python scripts/check_json_files.py ci-schemas
       - name: Every documentation link resolves
-        run: |
-          python - <<'PY'
-          import re, sys
-          from pathlib import Path
-
-          docs = Path("benchmark/docs")
-          broken = []
-          for path in sorted(docs.glob("*.md")):
-              for target in re.findall(r"\]\(([^)]+)\)", path.read_text(encoding="utf-8")):
-                  if target.startswith(("http://", "https://", "#")):
-                      continue
-                  resolved = (path.parent / target.split("#", 1)[0]).resolve()
-                  if not resolved.exists():
-                      broken.append(f"{path.name} -> {target}")
-          if broken:
-              print("broken links:", *broken, sep="\n  ")
-              sys.exit(1)
-          print("all internal documentation links resolve")
-          PY
+        run: python scripts/check_doc_links.py benchmark/docs README.md
