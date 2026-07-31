@@ -1,0 +1,338 @@
+"""One page comparing every run, one line per episode.
+
+The leaderboard in :mod:`benchmark.dashboard.build` answers "which model scored
+best", and the per-run report answers "what happened in this run". Neither
+answers the question you actually have with several runs in hand: *where do they
+diverge, and when*. A model that ends at the same company value having built
+twice the network is not the same result, and a table of final figures cannot
+show it.
+
+So this is small multiples over the per-turn series every episode already
+records: one plot per quantity, one line per episode, and **every episode of the
+same model in the same colour**, because the comparison that matters is between
+models and the spread within a model is the noise around it.
+
+Two things are deliberately loud rather than buried in a footnote:
+
+* **Runs with different protocol versions are not comparable** and are drawn in a
+  separate group with the reason stated. The observation changed shape; an
+  episode planned against the old one is a different experiment.
+* **Runs with different agent-configuration digests** are flagged the same way,
+  on the same argument the leaderboard makes.
+"""
+
+from __future__ import annotations
+
+import html
+from dataclasses import dataclass
+from pathlib import Path
+from typing import Any, Iterable, Sequence
+
+from ..core.jsonio import read_json
+from .assets import style_tag
+from .charts import _plot, chart_library_tag
+
+#: One colour per model, assigned in first-seen order. Distinguishable in both
+#: themes and under the common forms of colour-vision deficiency.
+MODEL_COLOURS: tuple[str, ...] = (
+    "#3d7dd6",  # blue
+    "#d97a2b",  # orange
+    "#2e8b6f",  # teal
+    "#9a5bb5",  # purple
+    "#c2483f",  # red
+    "#7a7f45",  # olive
+    "#3f8fa3",  # cyan
+    "#b5566f",  # rose
+)
+
+#: Seeds of one model share its colour and are told apart by line style, so
+#: colour never has to carry two meanings at once.
+SEED_DASHES: tuple[str, ...] = ("solid", "dash", "dot", "dashdot", "longdash")
+
+#: What to plot, in the order a reader wants it: the headline first, then what
+#: produced it, then what the agent was doing to get there. ``turn`` is the axis.
+PANELS: tuple[tuple[str, str, bool], ...] = (
+    ("company_value", "Company value", True),
+    ("net_worth", "Net worth", True),
+    ("cash", "Cash", True),
+    ("profit", "Profit per turn", True),
+    ("revenue", "Revenue per turn", True),
+    ("costs", "Costs per turn", True),
+    ("loan", "Loan", True),
+    ("units_delivered", "Cargo delivered", False),
+    ("cargo_waiting", "Cargo waiting", False),
+    ("vehicles", "Vehicles", False),
+    ("idle_vehicles", "Idle vehicles", False),
+    ("stations", "Stations", False),
+    ("depots", "Depots", False),
+    ("road_tiles", "Road tiles", False),
+    ("rail_tiles", "Rail tiles", False),
+    ("industries_connected", "Industries connected", False),
+    ("towns_served", "Towns served", False),
+    ("actions_proposed", "Actions proposed", False),
+    ("actions_rejected", "Actions rejected", False),
+)
+
+
+def _escape(value: object) -> str:
+    return html.escape(str(value), quote=True)
+
+
+def _money(value: float) -> str:
+    return f"£{int(value):,}"
+
+
+@dataclass(frozen=True)
+class EpisodeLine:
+    """One episode, as a line on every plot."""
+
+    model: str
+    provider: str
+    run_id: str
+    scenario_id: str
+    seed: int
+    turns: int
+    company_value: float
+    series: dict[str, list[float]]
+    protocol_version: str
+    agent_digest: str
+
+    @property
+    def label(self) -> str:
+        return f"{self.model} · {self.scenario_id} · seed {self.seed}"
+
+
+def load_episodes(summary_path: Path) -> list[EpisodeLine]:
+    """Every episode in one ``run_summary.json``, ready to plot."""
+    summary = read_json(summary_path)
+    manifest = summary.get("manifest") or {}
+    provider = manifest.get("provider") or {}
+    agent = manifest.get("agent_config") or {}
+    lines: list[EpisodeLine] = []
+    for episode in summary.get("episodes") or []:
+        series = {
+            str(name): [float(value) for value in values]
+            for name, values in (episode.get("series") or {}).items()
+            if isinstance(values, list)
+        }
+        if not series:
+            continue
+        lines.append(
+            EpisodeLine(
+                model=str(provider.get("model") or summary.get("run_id") or "unknown"),
+                provider=str(provider.get("name") or "?"),
+                run_id=str(summary.get("run_id") or summary_path.parent.name),
+                scenario_id=str(episode.get("scenario_id") or "?"),
+                seed=int(episode.get("seed") or 0),
+                turns=int(episode.get("turns") or 0),
+                company_value=float(episode.get("company_value") or 0),
+                series=series,
+                protocol_version=str(manifest.get("protocol_version") or "?"),
+                agent_digest=str(agent.get("digest") or ""),
+            )
+        )
+    return lines
+
+
+def discover(results_dir: Path) -> list[Path]:
+    """Every ``run_summary.json`` under a directory, plus bare ``*.json`` beside it."""
+    found = sorted(results_dir.rglob("run_summary.json"))
+    if found:
+        return found
+    # A results directory of copied-out summaries, which is how runs are archived.
+    return sorted(
+        path for path in results_dir.glob("*.json")
+        if isinstance(read_json(path), dict) and "episodes" in read_json(path)
+    )
+
+
+def _colours(episodes: Sequence[EpisodeLine]) -> dict[str, str]:
+    models: list[str] = []
+    for episode in episodes:
+        if episode.model not in models:
+            models.append(episode.model)
+    return {
+        model: MODEL_COLOURS[index % len(MODEL_COLOURS)]
+        for index, model in enumerate(models)
+    }
+
+
+def _panel(
+    key: str,
+    title: str,
+    money: bool,
+    episodes: Sequence[EpisodeLine],
+    colours: dict[str, str],
+) -> str:
+    seen_seeds: dict[str, list[int]] = {}
+    traces: list[dict[str, Any]] = []
+    for episode in episodes:
+        values = episode.series.get(key)
+        if not values:
+            continue
+        axis = episode.series.get("turn") or list(range(1, len(values) + 1))
+        seeds = seen_seeds.setdefault(episode.model, [])
+        if episode.seed not in seeds:
+            seeds.append(episode.seed)
+        colour = colours[episode.model]
+        traces.append({
+            "type": "scatter",
+            "mode": "lines",
+            "name": episode.label,
+            "legendgroup": episode.model,
+            "x": axis[: len(values)],
+            "y": values,
+            "line": {
+                "color": colour,
+                "width": 2,
+                "dash": SEED_DASHES[seeds.index(episode.seed) % len(SEED_DASHES)],
+            },
+            "hovertemplate": (
+                "£%{y:,.0f}<extra>%{fullData.name}</extra>" if money
+                else "%{y:,.4~f}<extra>%{fullData.name}</extra>"
+            ),
+        })
+    if not traces:
+        return ""
+
+    negative = any(value < 0 for trace in traces for value in trace["y"])
+    layout: dict[str, Any] = {
+        "height": 260,
+        "margin": {"l": 64, "r": 16, "t": 34, "b": 36},
+        "hovermode": "x unified",
+        "showlegend": False,
+        "title": {"text": title, "x": 0, "xanchor": "left"},
+        "xaxis": {"title": {"text": "turn"}, "automargin": True},
+        "yaxis": {
+            "automargin": True,
+            "tickformat": ",.0f" if money else "~g",
+            "tickprefix": "£" if money else "",
+            "rangemode": "normal" if negative else "tozero",
+        },
+    }
+    return f'<div class="panel">{_plot(traces, layout, height=260)}</div>'
+
+
+def _legend(episodes: Sequence[EpisodeLine], colours: dict[str, str]) -> str:
+    rows = []
+    for model, colour in colours.items():
+        mine = [episode for episode in episodes if episode.model == model]
+        seeds = sorted({episode.seed for episode in mine})
+        rows.append(
+            f'<li><span class="swatch" style="background:{_escape(colour)}"></span>'
+            f"<strong>{_escape(model)}</strong> "
+            f'<span class="muted small">{len(mine)} episode(s), '
+            f'seed{"s" if len(seeds) > 1 else ""} {", ".join(str(s) for s in seeds)}'
+            f"</span></li>"
+        )
+    return f'<ul class="legend">{"".join(rows)}</ul>'
+
+
+def _runs_table(episodes: Sequence[EpisodeLine]) -> str:
+    rows = []
+    for episode in sorted(episodes, key=lambda e: (e.model, e.scenario_id, e.seed)):
+        rows.append(
+            "<tr>"
+            f"<td>{_escape(episode.model)}</td>"
+            f"<td>{_escape(episode.provider)}</td>"
+            f"<td>{_escape(episode.scenario_id)}</td>"
+            f"<td>{episode.seed}</td>"
+            f"<td>{episode.turns}</td>"
+            f"<td>{_escape(_money(episode.company_value))}</td>"
+            f"<td><code>{_escape(episode.protocol_version)}</code></td>"
+            f"<td><code>{_escape(episode.agent_digest[:8] or '—')}</code></td>"
+            "</tr>"
+        )
+    return (
+        "<table><thead><tr>"
+        "<th>Model</th><th>Provider</th><th>Scenario</th><th>Seed</th>"
+        "<th>Turns</th><th>Final value</th><th>Protocol</th><th>Agent</th>"
+        "</tr></thead><tbody>" + "".join(rows) + "</tbody></table>"
+    )
+
+
+def _comparability(episodes: Sequence[EpisodeLine]) -> str:
+    protocols = sorted({episode.protocol_version for episode in episodes})
+    digests = sorted({episode.agent_digest for episode in episodes if episode.agent_digest})
+    notes = []
+    if len(protocols) > 1:
+        notes.append(
+            "<p class=\"warning\"><strong>These runs do not share a protocol "
+            f"version</strong> ({', '.join(_escape(p) for p in protocols)}). The "
+            "observation changed shape between them, so an episode from one was "
+            "planned against a different game from an episode of the other. Lines "
+            "from different protocol versions are drawn together here because that "
+            "is what was asked for, but a difference between them is not evidence "
+            "about a model.</p>"
+        )
+    if len(digests) > 1:
+        notes.append(
+            "<p class=\"warning\"><strong>These runs do not share an agent "
+            "configuration.</strong> Memory mode, prompt version, retry policy or "
+            "action limits differ, so a difference between them is not attributable "
+            "to the model alone.</p>"
+        )
+    return "".join(notes)
+
+
+def render_comparison(episodes: Sequence[EpisodeLine]) -> str:
+    """The whole comparison page, as one self-contained HTML document."""
+    if not episodes:
+        body = "<h1>Run comparison</h1><p class=\"muted\">No runs found.</p>"
+        return _document(body)
+
+    colours = _colours(episodes)
+    panels = "".join(
+        _panel(key, title, money, episodes, colours) for key, title, money in PANELS
+    )
+    models = len(colours)
+    body = (
+        "<h1>Run comparison</h1>"
+        f'<p class="muted">{len(episodes)} episode(s) across {models} model(s). '
+        "One line per episode; episodes of the same model share a colour and are "
+        "told apart by line style. Drag on any plot to zoom, double-click to "
+        "reset.</p>"
+        + _comparability(episodes)
+        + _legend(episodes, colours)
+        + f'<div class="panels">{panels}</div>'
+        + "<h2>Runs</h2>"
+        + _runs_table(episodes)
+    )
+    return _document(body)
+
+
+def _document(body: str) -> str:
+    return (
+        "<!doctype html><html lang=\"en\"><head><meta charset=\"utf-8\">"
+        "<meta name=\"viewport\" content=\"width=device-width,initial-scale=1\">"
+        "<title>OpenTTD-Bench — run comparison</title>"
+        + style_tag()
+        + "<style>"
+        ".panels{display:grid;grid-template-columns:repeat(auto-fit,minmax(340px,1fr));gap:1rem}"
+        ".panel{border:1px solid var(--rule);border-radius:8px;padding:.25rem}"
+        ".legend{list-style:none;padding:0;display:flex;flex-wrap:wrap;gap:1rem;margin:1rem 0}"
+        ".legend li{display:flex;align-items:center;gap:.4rem}"
+        ".swatch{width:1rem;height:1rem;border-radius:3px;display:inline-block}"
+        "</style>"
+        # In the head, not at the end of the body: each chart emits an inline
+        # script that registers itself as the body is parsed, so the registry has
+        # to exist before any of them or nothing is ever drawn.
+        + chart_library_tag()
+        + '</head><body><div class="wrap">'
+        + body
+        + "</div></body></html>"
+    )
+
+
+def build_comparison(
+    results_dir: str | Path, *, output: str | Path | None = None
+) -> Path:
+    """Read every run under ``results_dir`` and write one comparison page."""
+    root = Path(results_dir)
+    episodes: list[EpisodeLine] = []
+    for path in discover(root):
+        episodes.extend(load_episodes(path))
+    destination = Path(output) if output else root / "compare.html"
+    destination.parent.mkdir(parents=True, exist_ok=True)
+    destination.write_text(render_comparison(episodes), encoding="utf-8")
+    return destination

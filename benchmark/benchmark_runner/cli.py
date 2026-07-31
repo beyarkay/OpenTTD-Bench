@@ -59,6 +59,13 @@ def build_parser() -> argparse.ArgumentParser:
     dashboard.add_argument("results_dir", help="directory containing run subdirectories")
     dashboard.add_argument("--output-dir", help="where to write index.html and leaderboard.json")
 
+    # -- comparison --------------------------------------------------------
+    compare = subparsers.add_parser(
+        "compare", help="build one page comparing every run, a line per episode"
+    )
+    compare.add_argument("results_dir", help="directory containing runs or run summaries")
+    compare.add_argument("--output", help="where to write compare.html")
+
     # -- replay ------------------------------------------------------------
     replay = subparsers.add_parser("replay", help="render the static replay viewer")
     replay.add_argument("path", help="a run directory or a single episode directory")
@@ -84,6 +91,7 @@ def main(argv: Sequence[str] | None = None) -> int:
         handler = {
             "run": _cmd_run,
             "dashboard": _cmd_dashboard,
+            "compare": _cmd_compare,
             "replay": _cmd_replay,
             "list": _cmd_list,
             "export-schema": _cmd_export_schema,
@@ -202,6 +210,26 @@ def _cmd_dashboard(args: argparse.Namespace) -> int:
         print(
             "note: submissions use different agent configurations; differences between them "
             "are not attributable to the model alone"
+        )
+    return 0
+
+
+def _cmd_compare(args: argparse.Namespace) -> int:
+    from ..dashboard.compare import EpisodeLine, build_comparison, discover, load_episodes
+
+    destination = build_comparison(args.results_dir, output=args.output)
+    episodes: list[EpisodeLine] = []
+    for path in discover(Path(args.results_dir)):
+        episodes.extend(load_episodes(path))
+    models = {episode.model for episode in episodes}
+    print(f"wrote {destination}")
+    print(f"{len(episodes)} episode(s) across {len(models)} model(s)")
+    protocols = {episode.protocol_version for episode in episodes}
+    if len(protocols) > 1:
+        print(
+            f"note: these runs span protocol versions {', '.join(sorted(protocols))}; "
+            "the observation changed shape between them, so differences across that "
+            "line are not evidence about a model"
         )
     return 0
 
