@@ -791,7 +791,13 @@ _SERIES_FIELDS: tuple[tuple[str, str, str], ...] = (
     ("vehicles", "logistics", "vehicles"),
     ("idle_vehicles", "logistics", "idle_vehicles"),
     ("units_delivered", "logistics", "units_delivered"),
+    ("cargo_waiting", "logistics", "cargo_waiting"),
+    ("towns_served", "logistics", "towns_served"),
+    ("industries_connected", "logistics", "industries_connected"),
     ("stations", "infrastructure", "stations"),
+    ("depots", "infrastructure", "depots"),
+    ("road_tiles", "infrastructure", "road_tiles"),
+    ("rail_tiles", "infrastructure", "rail_tiles"),
 )
 
 

@@ -343,8 +343,12 @@ _PROGRESS_CHARTS: tuple[tuple[str, str, tuple[str, ...], bool], ...] = (
     # is the only line that keeps moving once a company goes underwater.
     ("Money", "GBP", ("cash", "company_value", "net_worth", "loan"), True),
     ("Earnings per turn", "GBP", ("revenue", "costs", "profit"), True),
-    ("Fleet and network", "count", ("vehicles", "idle_vehicles", "stations"), False),
-    ("Cargo delivered", "units", ("units_delivered",), False),
+    ("Fleet", "count", ("vehicles", "idle_vehicles"), False),
+    ("Network built", "count", ("stations", "depots", "road_tiles", "rail_tiles"), False),
+    # Delivered against waiting: a rising backlog beside flat deliveries is a
+    # network collecting more than it can carry, which neither line shows alone.
+    ("Cargo moved and waiting", "units", ("units_delivered", "cargo_waiting"), False),
+    ("Places reached", "count", ("towns_served", "industries_connected"), False),
     ("Actions per turn", "count", ("actions_proposed", "actions_rejected"), False),
 )
 
