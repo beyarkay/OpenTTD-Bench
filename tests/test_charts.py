@@ -36,7 +36,7 @@ SUMMARY = {
     "aggregate": {"overall_headline": {"mean": 5000.0, "n": 2}, "scenarios": {}, "metrics": {}},
     "episodes": [
         {
-            "scenario_id": "startup_classic",
+            "scenario_id": "default",
             "seed": seed,
             "company_value": 1000,
             "turns": 3,

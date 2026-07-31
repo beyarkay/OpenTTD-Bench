@@ -299,7 +299,7 @@ class TestEpisodeAgainstAModelShapedServer:
             ),
             inference=InferenceParams(thinking="medium", max_output_tokens=1024),
             agent=AgentConfig(parse_retries=1),
-            scenarios=("startup_classic",),
+            scenarios=("default",),
             seeds=(0,),
             max_turns=turns,
             output_dir=str(tmp_path),
@@ -333,7 +333,7 @@ class TestEpisodeAgainstAModelShapedServer:
             assert "<state>" in request["messages"][0]["content"]
 
         run_dir = sorted(tmp_path.glob("*/"))[0]
-        turn = read_json(run_dir / "episodes" / "startup_classic" / "seed-0" /
+        turn = read_json(run_dir / "episodes" / "default" / "seed-0" /
                          "turns" / "turn-0001" / "parsed_actions.json")
         assert turn["reasoning"] == "Nothing worth building yet."
         assert turn["validation"][0]["action"]["action"] == "SkipTurn"
@@ -369,7 +369,7 @@ class TestEpisodeAgainstAModelShapedServer:
         # One turn, one repair retry configured: two calls, both recorded.
         assert requests == 2
         run_dir = sorted(tmp_path.glob("*/"))[0]
-        turn = read_json(run_dir / "episodes" / "startup_classic" / "seed-0" /
+        turn = read_json(run_dir / "episodes" / "default" / "seed-0" /
                          "turns" / "turn-0001" / "turn.json")
         assert turn["parse_ok"] is False
         assert turn["provider_calls"] == 2

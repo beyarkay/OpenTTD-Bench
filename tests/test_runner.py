@@ -76,7 +76,7 @@ def make_config(
         ),
         inference=InferenceParams(thinking="none"),
         agent=AgentConfig(parse_retries=1, **agent_options),
-        scenarios=("startup_classic",),
+        scenarios=("default",),
         seeds=tuple(seeds),
         max_turns=turns,
         output_dir=str(tmp_path),
@@ -104,7 +104,7 @@ def run(tmp_path):
 class TestArtefacts:
     def test_every_turn_records_all_six_artefacts(self, run, tmp_path):
         runner, _ = run
-        paths = runner.artifacts.episode_paths("startup_classic", 0)
+        paths = runner.artifacts.episode_paths("default", 0)
         turn_dirs = sorted(paths.turns_dir.iterdir())
         assert len(turn_dirs) == 4
         for turn_dir in turn_dirs:
@@ -120,19 +120,19 @@ class TestArtefacts:
 
     def test_the_recorded_prompt_is_the_prompt_that_was_sent(self, run, tmp_path):
         runner, _ = run
-        paths = runner.artifacts.episode_paths("startup_classic", 0)
+        paths = runner.artifacts.episode_paths("default", 0)
         prompt = (paths.turn_dir(1) / "prompt.txt").read_text(encoding="utf-8")
         sent = runner.provider.calls[0]
         assert all(message.content in prompt for message in sent)
 
     def test_the_recorded_response_is_verbatim(self, run):
         runner, _ = run
-        paths = runner.artifacts.episode_paths("startup_classic", 0)
+        paths = runner.artifacts.episode_paths("default", 0)
         assert (paths.turn_dir(1) / "response.txt").read_text(encoding="utf-8") == SCRIPT[0]
 
     def test_rejections_are_recorded_with_their_reasons(self, run):
         runner, _ = run
-        paths = runner.artifacts.episode_paths("startup_classic", 0)
+        paths = runner.artifacts.episode_paths("default", 0)
         parsed = read_json(paths.turn_dir(1) / "parsed_actions.json")
         assert parsed["parsed"]["ok"] is True
         records = parsed["validation"]
@@ -143,7 +143,7 @@ class TestArtefacts:
 
     def test_an_unparseable_reply_is_retried_and_the_retry_is_counted(self, run):
         runner, _ = run
-        paths = runner.artifacts.episode_paths("startup_classic", 0)
+        paths = runner.artifacts.episode_paths("default", 0)
         turn = read_json(paths.turn_dir(2) / "turn.json")
         # Turn 2's first reply was prose; the repair retry produced valid JSON.
         assert turn["parse_ok"] is True
@@ -155,8 +155,8 @@ class TestArtefacts:
         config = make_config(tmp_path, turns=3)
         config.provider.options["responses"] = ["not json", "still not json"]
         runner = BenchmarkRunner(config)
-        result = runner.run_episode(load_scenario("startup_classic"), 0)
-        paths = runner.artifacts.episode_paths("startup_classic", 0)
+        result = runner.run_episode(load_scenario("default"), 0)
+        paths = runner.artifacts.episode_paths("default", 0)
         runner.close()
 
         turn = read_json(paths.turn_dir(1) / "turn.json")
@@ -168,7 +168,7 @@ class TestArtefacts:
 
     def test_the_state_artefact_is_the_full_observation(self, run):
         runner, _ = run
-        paths = runner.artifacts.episode_paths("startup_classic", 0)
+        paths = runner.artifacts.episode_paths("default", 0)
         state = read_json(paths.turn_dir(1) / "state.json")
         assert state["protocol_version"] == PROTOCOL_VERSION
         assert state["map"]["terrain"]
@@ -176,7 +176,7 @@ class TestArtefacts:
 
     def test_the_replay_log_has_one_line_per_turn(self, run):
         runner, _ = run
-        paths = runner.artifacts.episode_paths("startup_classic", 0)
+        paths = runner.artifacts.episode_paths("default", 0)
         records = read_jsonl(paths.replay_file)
         assert len(records) == 4
         assert [record["turn"] for record in records] == [1, 2, 3, 4]
@@ -265,7 +265,7 @@ class TestResume:
         """Run an episode and stop it partway, leaving a checkpoint behind."""
         config = make_config(tmp_path, turns=turns)
         runner = BenchmarkRunner(config)
-        paths = runner.artifacts.episode_paths("startup_classic", 0)
+        paths = runner.artifacts.episode_paths("default", 0)
 
         stop = RuntimeError("interrupted")
         original = runner._run_turn
@@ -277,7 +277,7 @@ class TestResume:
 
         runner._run_turn = failing
         with pytest.raises(RuntimeError):
-            runner.run_episode(load_scenario("startup_classic"), 0)
+            runner.run_episode(load_scenario("default"), 0)
         runner.close()
         return config, paths
 
@@ -291,7 +291,7 @@ class TestResume:
         config, paths = self._interrupted(tmp_path)
         messages = []
         runner = BenchmarkRunner(config, progress=messages.append)
-        result = runner.run_episode(load_scenario("startup_classic"), 0)
+        result = runner.run_episode(load_scenario("default"), 0)
         runner.close()
 
         assert any("resuming from turn 2" in message for message in messages), messages
@@ -303,7 +303,7 @@ class TestResume:
     def test_a_finished_episode_clears_its_checkpoint(self, tmp_path):
         config, paths = self._interrupted(tmp_path)
         runner = BenchmarkRunner(config)
-        runner.run_episode(load_scenario("startup_classic"), 0)
+        runner.run_episode(load_scenario("default"), 0)
         runner.close()
         assert not paths.checkpoint_file.exists()
         assert not paths.savegame_file.exists(), "a finished episode kept its savegame"
@@ -314,7 +314,7 @@ class TestResume:
         paths.savegame_file.unlink()
         messages = []
         runner = BenchmarkRunner(config, progress=messages.append)
-        result = runner.run_episode(load_scenario("startup_classic"), 0)
+        result = runner.run_episode(load_scenario("default"), 0)
         runner.close()
         assert not any("resuming" in message for message in messages)
         assert result.episode.turn_count == 4
@@ -328,7 +328,7 @@ class TestResume:
 
         messages = []
         runner = BenchmarkRunner(config, progress=messages.append)
-        runner.run_episode(load_scenario("startup_classic"), 0)
+        runner.run_episode(load_scenario("default"), 0)
         runner.close()
         assert any("scenario's parameters changed" in m for m in messages), messages
 
@@ -340,7 +340,7 @@ class TestResume:
 
         messages = []
         runner = BenchmarkRunner(config, progress=messages.append)
-        runner.run_episode(load_scenario("startup_classic"), 0)
+        runner.run_episode(load_scenario("default"), 0)
         runner.close()
         assert any("agent configuration changed" in m for m in messages), messages
 
@@ -353,7 +353,7 @@ class TestResume:
 
         messages = []
         runner = BenchmarkRunner(config, progress=messages.append)
-        runner.run_episode(load_scenario("startup_classic"), 0)
+        runner.run_episode(load_scenario("default"), 0)
         runner.close()
         assert any("OpenTTD version changed" in m for m in messages), messages
 
@@ -371,7 +371,7 @@ class TestResume:
         fresh = replace(config, resume=False)
         messages = []
         runner = BenchmarkRunner(fresh, progress=messages.append)
-        runner.run_episode(load_scenario("startup_classic"), 0)
+        runner.run_episode(load_scenario("default"), 0)
         runner.close()
         assert not any("resuming" in message for message in messages)
 
@@ -398,7 +398,7 @@ class TestBridgeStability:
         digests = iter(["a" * 32, "b" * 32])
         monkeypatch.setattr(runner_module, "bridge_digest", lambda: next(digests))
 
-        scenario = load_scenario("startup_classic")
+        scenario = load_scenario("default")
         runner.run_episode(scenario, 0)
         with pytest.raises(RunnerError, match="changed while this run was in progress"):
             runner.run_episode(scenario, 1)

@@ -49,7 +49,7 @@ def world():
     """A stub, not a game: these tests are about the validation pipeline, not
     about transport rules. OpenTTD judges the rules."""
     environment = StubEnvironment()
-    observation = environment.reset(load_scenario("startup_classic"), 0)
+    observation = environment.reset(load_scenario("default"), 0)
     yield environment, observation
     environment.close()
 

@@ -676,7 +676,7 @@ class TestLiveSavegame:
                 "admin_port": 3991,
             },
         )
-        scenario = load_scenario("startup_classic")
+        scenario = load_scenario("default")
 
         runner = BenchmarkRunner(config)
         paths = runner.artifacts.episode_paths(scenario.scenario_id, 7)

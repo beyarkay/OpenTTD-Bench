@@ -55,7 +55,7 @@ def turn(index: int, *, value: int, cash: int = 100_000, **extra) -> TurnData:
 
 def episode(turns: int = 6, **extra) -> EpisodeData:
     return EpisodeData(
-        scenario_id="startup_classic",
+        scenario_id="default",
         scenario_family="startup",
         seed=0,
         turns=tuple(turn(index, value=100_000 + 10_000 * index) for index in range(turns)),
@@ -154,7 +154,7 @@ class TestHeadlineMetric:
 
     def test_a_scenario_aggregate_lifts_it_out(self):
         aggregate = aggregate_scenario(
-            "startup_classic",
+            "default",
             "startup",
             {0: {HEADLINE_METRIC: 100.0}, 1: {HEADLINE_METRIC: 300.0}},
         )
@@ -168,7 +168,7 @@ class TestHeadlineMetric:
 
         def run(step: int) -> float:
             data = EpisodeData(
-                scenario_id="startup_classic",
+                scenario_id="default",
                 scenario_family="startup",
                 seed=0,
                 turns=tuple(
@@ -224,7 +224,7 @@ class TestAggregation:
         episodes = []
         for seed in range(3):
             data = EpisodeData(
-                scenario_id="startup_classic",
+                scenario_id="default",
                 scenario_family="startup",
                 seed=seed,
                 turns=tuple(
@@ -245,7 +245,7 @@ class TestAggregation:
     def test_failed_episodes_are_recorded_not_dropped(self):
         data = episode()
         run = aggregate_run(
-            [(data, compute(data))], failures={("startup_classic", 7): "provider timeout"}
+            [(data, compute(data))], failures={("default", 7): "provider timeout"}
         )
         assert "provider timeout" in str(run.to_dict())
 

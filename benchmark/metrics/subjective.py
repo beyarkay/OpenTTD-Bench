@@ -73,8 +73,9 @@ def station_naming_consistency(episode: EpisodeData) -> float:
     description=(
         "HEURISTIC. Share of construction spend on expensive structures (bridges, tunnels, "
         "airports, docks, signals) relative to total construction spend, scaled so 40% or "
-        "more scores 1.0. Higher means more elaborate. On a mountainous or island map, high "
-        "values are necessary rather than excessive -- always read this per scenario family."
+        "more scores 1.0. Higher means more elaborate. On a map that happens to "
+        "generate mountains or islands, high values are necessary rather than "
+        "excessive, so read it against the seed rather than on its own."
     ),
     higher_is_better=False,
     subjective=True,

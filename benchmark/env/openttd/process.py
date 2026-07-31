@@ -58,15 +58,10 @@ class ServerConfig:
     admin_password: str = "openttd-bench"
     admin_port: int = DEFAULT_ADMIN_PORT
     game_port: int = DEFAULT_GAME_PORT
-    #: Map generation seed, passed as ``-G``. Part of the run's identity.
+    #: Map generation seed, passed as ``-G``. Part of the run's identity, and the
+    #: only thing that varies between episodes: everything else about the world is
+    #: left to OpenTTD, exactly as clicking "New Game" leaves it.
     seed: int = 0
-    start_year: int = 1950
-    #: Map size as a power of two exponent: 8 -> 256, 9 -> 512.
-    map_size_x: int = 8
-    map_size_y: int = 8
-    landscape: int = 0
-    #: Extra ``[section] key = value`` settings merged into openttd.cfg.
-    extra_settings: dict[str, dict[str, Any]] = field(default_factory=dict)
     #: Directory holding the GameScript to install, e.g. the bench bridge.
     gamescript_source: Path | None = None
     #: The GameScript's registered name. This is the key OpenTTD matches in the
@@ -104,17 +99,11 @@ class ServerConfig:
             "admin_port": self.admin_port,
             "game_port": self.game_port,
             "seed": self.seed,
-            "start_year": self.start_year,
-            "map_size_x": self.map_size_x,
-            "map_size_y": self.map_size_y,
-            "landscape": self.landscape,
-            "ai_opponents": self.ai_opponents,
             "load_savegame": str(self.load_savegame) if self.load_savegame else None,
             "debug_levels": dict(self.debug_levels),
             "gamescript_name": self.gamescript_name,
             "gamescript_settings": dict(self.gamescript_settings),
             "seat_ai_name": self.seat_ai_name,
-            "extra_settings": self.extra_settings,
         }
 
 
@@ -130,7 +119,21 @@ class OpenTTDServer:
     # -- configuration -----------------------------------------------------
 
     def write_config(self) -> None:
-        """Write ``openttd.cfg`` and ``secrets.cfg`` into the working directory."""
+        """Write ``openttd.cfg`` and ``secrets.cfg`` into the working directory.
+
+        Only what the harness structurally needs: the admin listener, the scripts,
+        and a seed. Nothing here describes the world. The benchmark plays the game
+        OpenTTD sets up when you click "New Game" -- 256x256 temperate, 1950,
+        normal towns and industries, no competitors, a GBP 300,000 loan limit --
+        and the seed is the only thing that varies, exactly as it would if you
+        clicked the button twice.
+
+        There used to be a translation layer turning scenario parameters into
+        generator settings. Two thirds of what the scenarios asked for had no
+        OpenTTD equivalent and was silently dropped, and three of the twenty-two
+        generated an identical world under different names. A world description
+        the game does not honour is a description of an experiment nobody ran.
+        """
         self.work_dir.mkdir(parents=True, exist_ok=True)
 
         settings: dict[str, dict[str, Any]] = {
@@ -146,23 +149,9 @@ class OpenTTDServer:
                 "min_active_clients": 0,
                 "autoclean_companies": "false",
             },
-            "game_creation": {
-                "map_x": self.config.map_size_x,
-                "map_y": self.config.map_size_y,
-                "landscape": self.config.landscape,
-                "starting_year": self.config.start_year,
-                "generation_seed": self.config.seed,
-            },
-            # Defaults only. A scenario's world description arrives via
-            # ``extra_settings`` and overrides these; see
-            # :mod:`benchmark.env.openttd.worldgen`. They are pinned rather than
-            # left to the build so that a scenario which says nothing about
-            # industries still gets the same world on every machine.
-            "difficulty": {
-                "industry_density": 4,
-                "number_towns": 2,
-                "max_no_competitors": self.config.ai_opponents,
-            },
+            # The seed, and nothing else about the world. Every other generator
+            # setting is left at OpenTTD's own default.
+            "game_creation": {"generation_seed": self.config.seed},
             "gui": {"autosave": "off"},
             # A GameScript only runs if it is *selected*, and selection lives here
             # rather than in any command-line flag. Copying the script into game/
@@ -182,8 +171,6 @@ class OpenTTDServer:
             # and the listener never opens.
             "version": {"ini_version": CONFIG_INI_VERSION},
         }
-        for section, values in self.config.extra_settings.items():
-            settings.setdefault(section, {}).update(values)
 
         self._write_ini(self.work_dir / "openttd.cfg", settings)
 
@@ -302,14 +289,13 @@ class OpenTTDServer:
                     "generate a fresh map instead of refusing, so the episode would "
                     "resume into a world unrelated to the one it left."
                 )
-            # No -G or -t: the world comes from the file, and passing generation
-            # arguments alongside it would suggest they still apply.
+            # No -G: the world comes from the file, and passing a generation seed
+            # alongside it would suggest it still applied.
             command += ["-g", str(savegame)]
         else:
-            command += [
-                "-G", str(self.config.seed),         # map generation seed
-                "-t", str(self.config.start_year),
-            ]
+            # Seed only. The start year is OpenTTD's own default (1950), like
+            # every other property of the world.
+            command += ["-G", str(self.config.seed)]
         if self.config.debug_levels:
             command += [
                 "-d",

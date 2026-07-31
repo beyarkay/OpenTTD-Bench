@@ -17,7 +17,7 @@
     "memory_budget_tokens": "16k"
   },
   "scenarios": [
-    "startup_classic"
+    "default"
   ],
   "seeds": [
     0

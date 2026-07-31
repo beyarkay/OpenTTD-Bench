@@ -32,7 +32,6 @@ from ..base import ActionOutcome, EnvironmentError_, TurnReport
 from .admin_client import AdminClient
 from .admin_protocol import UpdateFrequency, UpdateType
 from .process import OpenTTDServer, ServerConfig, discover_binary
-from .worldgen import generator_settings, map_exponents, unsupported_params
 from .vocabulary import (
     MODE_TO_VEHICLE_KIND,
     TERRAIN_CODE_TO_NAME,
@@ -129,9 +128,6 @@ class OpenTTDEnvironment:
         self._termination_reason = ""
         self._seed = 0
         self._work_dir: Path | None = None
-        #: Scenario parameters OpenTTD cannot honour, surfaced in ``version_info``
-        #: so a run records what it was asked for but did not get.
-        self._unsupported_params: list[str] = []
         #: Bridges and tunnels built this episode. OpenTTD exposes no count of
         #: either, so they are tallied from the actions that built them.
         self._structures_built: dict[str, int] = {"bridges": 0, "tunnels": 0}
@@ -171,8 +167,6 @@ class OpenTTDEnvironment:
             self.options.get("work_dir")
             or f"/tmp/openttd-bench/{getattr(scenario, 'scenario_id', 'run')}-{seed}"
         )
-        map_x, map_y = map_exponents(params)
-        self._unsupported_params = unsupported_params(params)
         # A savegame supersedes the generator: the world is whatever the file
         # holds, and the turn counter comes with it rather than restarting at 0.
         resume_from = self.options.get("load_savegame") or getattr(
@@ -183,12 +177,9 @@ class OpenTTDEnvironment:
             binary=binary,
             work_dir=work_dir,
             load_savegame=Path(resume_from) if resume_from else None,
+            # The seed is the whole world description. Everything else is
+            # OpenTTD's "New Game" default.
             seed=seed,
-            start_year=int(params.get("start_year", 1950)),
-            map_size_x=map_x,
-            map_size_y=map_y,
-            ai_opponents=int(params.get("competitors", 0)),
-            extra_settings=generator_settings(params),
             admin_password=str(self.options.get("admin_password", "openttd-bench")),
             admin_port=int(self.options.get("admin_port", 3977)),
             # Both ports are settable so two runs can go at once. Only the admin
@@ -352,7 +343,9 @@ class OpenTTDEnvironment:
             "openttd_reported_revision": revision or "unknown",
             "protocol_version": PROTOCOL_VERSION,
             "maturity": "preview",
-            "unhonoured_scenario_params": ",".join(self._unsupported_params),
+            # Nothing to record as unhonoured any more: the world is OpenTTD's
+            # own default and the seed, so there is nothing for it to ignore.
+            "world": "openttd-default",
             "bridge_digest": bridge_digest(),
         }
 

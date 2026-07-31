@@ -1,0 +1,20 @@
+{
+  "description": "A plain OpenTTD new game: whatever the game sets up when you click \"New Game\" and change nothing. Temperate, 256x256, starting in 1950, normal towns and industries, no competitors, a £100,000 loan against £100,000 of cash and a £300,000 limit. The seed is the only thing that varies between episodes, exactly as it would be if you clicked the button twice.",
+  "family": "startup",
+  "goal": "Grow the company as much as possible.",
+  "notes": "There were twenty-two scenarios, each describing a world in its own parameters. Two thirds of what they asked for had no OpenTTD equivalent and was silently dropped, and three of them generated an identical map under different names. A world description the game does not honour describes an experiment nobody ran, so the description is gone and the game decides.",
+  "params": {
+    "days_per_turn": 30,
+    "turns": 48
+  },
+  "scenario_id": "default",
+  "seeds": [
+    0,
+    1,
+    2,
+    3,
+    4
+  ],
+  "title": "OpenTTD, new game",
+  "version": "2.0.0"
+}

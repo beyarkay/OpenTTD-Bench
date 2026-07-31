@@ -59,7 +59,7 @@
     "parse_retries": 1
   },
   "scenarios": [
-    "startup_classic"
+    "default"
   ],
   "seeds": [
     0,
