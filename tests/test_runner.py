@@ -300,6 +300,33 @@ class TestResume:
         assert result.episode.turn_count == 4
         assert [turn.turn for turn in result.episode.turns] == [1, 2, 3, 4]
 
+    def test_something_can_watch_a_run_turn_by_turn(self, tmp_path):
+        """A comparison page rebuilt only when a run ends describes a run that has
+        already finished. The hook lets a caller keep one current, without the
+        runner needing to know what it is keeping current."""
+        seen: list[int] = []
+        runner = BenchmarkRunner(
+            make_config(tmp_path, turns=3), after_turn=lambda: seen.append(1)
+        )
+        runner.run_episode(load_scenario("default"), 0)
+        runner.close()
+        assert len(seen) == 3, "the hook should fire once a turn"
+
+    def test_a_failing_watcher_does_not_fail_the_run(self, tmp_path):
+        """Watching a run must never be able to break it."""
+
+        def explode() -> None:
+            raise RuntimeError("the page blew up")
+
+        messages: list[str] = []
+        runner = BenchmarkRunner(
+            make_config(tmp_path, turns=2), progress=messages.append, after_turn=explode
+        )
+        result = runner.run_episode(load_scenario("default"), 0)
+        runner.close()
+        assert result.episode.turn_count == 2
+        assert any("the page blew up" in message for message in messages), messages
+
     def test_a_finished_episode_clears_its_checkpoint(self, tmp_path):
         config, paths = self._interrupted(tmp_path)
         runner = BenchmarkRunner(config)

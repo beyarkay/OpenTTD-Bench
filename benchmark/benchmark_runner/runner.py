@@ -90,12 +90,22 @@ class EpisodeResult:
 class BenchmarkRunner:
     """Executes a :class:`~benchmark.benchmark_runner.config.RunConfig`."""
 
-    def __init__(self, config: RunConfig, *, progress: ProgressFn | None = None) -> None:
+    def __init__(
+        self,
+        config: RunConfig,
+        *,
+        progress: ProgressFn | None = None,
+        after_turn: "Callable[[], None] | None" = None,
+    ) -> None:
         self.config = config
         self.artifacts = RunArtifacts(config.output_path)
         self.prompts = PromptBuilder(config.agent.prompt_version)
         self.validator = ActionValidator(max_actions_per_turn=config.agent.max_actions_per_turn)
         self._progress = progress or (lambda message: None)
+        #: Called once a turn's artefacts are on disk. Exists so a caller can keep
+        #: something outside the run up to date -- a comparison page, say --
+        #: without the runner having to know what that something is.
+        self._after_turn = after_turn or (lambda: None)
         self._provider: Provider | None = None
         #: The bridge digest this run started with; see :meth:`run_episode`.
         self._run_bridge_digest: str | None = None
@@ -341,6 +351,11 @@ class BenchmarkRunner:
                     feedback=feedback,
                 )
                 turn_records.append(record)
+                # Never let watching a run interfere with running it.
+                try:
+                    self._after_turn()
+                except Exception as error:  # noqa: BLE001
+                    self._progress(f"{label}: after-turn hook failed: {error}")
                 if done:
                     termination = reason or "done"
                     self._progress(f"{label}: ended early at turn {turn_number} ({termination})")

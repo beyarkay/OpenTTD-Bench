@@ -25,6 +25,7 @@ from __future__ import annotations
 
 import html
 import json
+import os
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Iterable, Sequence
@@ -741,5 +742,11 @@ def build_comparison(
     episodes = collect(roots)
     destination = Path(output) if output else roots[0] / "compare.html"
     destination.parent.mkdir(parents=True, exist_ok=True)
-    destination.write_text(render_comparison(episodes), encoding="utf-8")
+    # Written to one side and moved into place, because several runs rebuild this
+    # after every turn and they run at the same time. A plain write leaves a
+    # window where the file on disk is half a page, and a browser that reloads
+    # into it shows a broken one.
+    temporary = destination.with_name(f"{destination.name}.{os.getpid()}.part")
+    temporary.write_text(render_comparison(episodes), encoding="utf-8")
+    os.replace(temporary, destination)
     return destination

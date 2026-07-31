@@ -10,7 +10,7 @@ from __future__ import annotations
 import argparse
 import sys
 from pathlib import Path
-from typing import Any, Sequence
+from typing import Any, Callable, Sequence
 
 from ..core.jsonio import dumps, write_json
 from ..version import BENCHMARK_VERSION, version_manifest
@@ -53,6 +53,19 @@ def build_parser() -> argparse.ArgumentParser:
     )
     run.add_argument("--fail-fast", action="store_true", help="stop on the first episode failure")
     run.add_argument("--quiet", action="store_true", help="suppress progress output")
+    run.add_argument(
+        "--compare",
+        metavar="FILE",
+        help="rebuild this comparison page after every turn, so it tracks the run "
+        "as it happens rather than only once it finishes",
+    )
+    run.add_argument(
+        "--compare-from",
+        action="append",
+        metavar="DIR",
+        help="a directory of runs to include in --compare; repeatable. Defaults to "
+        "the parent of this run's output directory, where sibling runs usually live",
+    )
 
     # -- dashboard ---------------------------------------------------------
     dashboard = subparsers.add_parser("dashboard", help="build the cross-run dashboard/leaderboard")
@@ -121,7 +134,8 @@ def _cmd_run(args: argparse.Namespace) -> int:
     config = _config_from_args(args)
     progress = (lambda message: None) if args.quiet else (lambda message: print(message, flush=True))
 
-    runner = BenchmarkRunner(config, progress=progress)
+    rebuild = _comparison_rebuilder(args, config)
+    runner = BenchmarkRunner(config, progress=progress, after_turn=rebuild)
     try:
         summary = runner.run()
     finally:
@@ -141,7 +155,36 @@ def _cmd_run(args: argparse.Namespace) -> int:
         print(f"WARNING      {aggregate['single_seed_warning']}")
     print(f"cost         ${summary.get('cost_usd', 0):.4f}")
     print(f"report       {config.output_path / 'report.html'}")
+
+    if rebuild is not None:
+        rebuild()
+        print(f"comparison   {args.compare}")
     return 1 if summary["failed_episode_count"] and args.fail_fast else 0
+
+
+def _comparison_rebuilder(args: argparse.Namespace, config) -> "Callable[[], None] | None":
+    """Something to call after each turn that keeps a comparison page current.
+
+    Rebuilding by hand is the step that gets forgotten, and then a page quietly
+    describes an older run. It is cheap enough to do every turn -- the page is
+    built from artefacts already on disk, against a turn that takes about a
+    minute -- so the page tracks a run as it happens.
+    """
+    if not getattr(args, "compare", None):
+        return None
+    from ..dashboard.compare import build_comparison
+
+    sources = [Path(directory) for directory in (args.compare_from or [])]
+    if not sources:
+        # Runs are usually filed as siblings under one directory, so that is the
+        # useful default when nothing else is said.
+        sources = [config.output_path.parent]
+    destination = args.compare
+
+    def rebuild() -> None:
+        build_comparison(*sources, output=destination)
+
+    return rebuild
 
 
 def _config_from_args(args: argparse.Namespace) -> RunConfig:
