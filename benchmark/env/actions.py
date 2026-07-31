@@ -55,12 +55,6 @@ ORDER_SCHEMA: dict[str, Any] = {
             "items": {"type": "string", "enum": list(ORDER_FLAGS)},
             "maxItems": 3,
         },
-        "cargo": {
-            "type": "array",
-            "description": "Restrict loading to these cargo types. Empty means any.",
-            "items": {"type": "string", "enum": list(CARGO_TYPES)},
-            "maxItems": len(CARGO_TYPES),
-        },
     },
 }
 
@@ -289,6 +283,15 @@ ACTIONS: dict[str, ActionSpec] = {
                     "minimum": 1,
                     "maximum": 20,
                     "description": "Buy this many identical vehicles. Defaults to 1.",
+                },
+                "cargo": {
+                    "type": "string",
+                    "enum": list(CARGO_TYPES),
+                    "description": (
+                        "Refit the vehicle to carry this cargo. Most engines carry "
+                        "only what they were built for, so usually the right move "
+                        "is to pick an engine whose own cargo is the one you want."
+                    ),
                 },
             },
             ("depot_id", "engine_id"),

@@ -15,7 +15,8 @@ from pathlib import Path
 
 import pytest
 
-from benchmark.env.actions import ACTION_NAMES
+from benchmark.env.actions import ACTION_NAMES, ACTIONS, ORDER_SCHEMA
+from benchmark.env.constants import ORDER_FLAGS
 from benchmark.env.openttd.adapter import BRIDGE_ACTIONS, OpenTTDEnvironment
 from benchmark.env.openttd.process import (
     CONFIG_INI_VERSION,
@@ -229,6 +230,50 @@ class TestGameScriptSource:
     def test_state_and_actions_run_inside_company_mode(self):
         assert self.source.count("GSCompanyMode(company_id)") >= 2
 
+    def test_every_documented_field_is_read_by_the_command_parser(self):
+        """A field the schema advertises and the parser never reads is the worst
+        shape of bug this benchmark has: the action is accepted, and quietly does
+        something other than what was asked.
+
+        Four were like this at once. `count` meant one vehicle arrived when eight
+        were bought and paid for; `flags` meant no schedule ever had a full-load
+        stop; `running` meant "make sure this is running" stopped a running
+        vehicle; `cargo` meant nothing at all. Every one reported success.
+        """
+        import re
+
+        source = self.source
+        read = set(re.findall(r'Extract\w+\((?:text|body), "(\w+)"\)', source))
+        for group in re.findall(r"foreach \(key in \[([^\]]*)\]\)", source):
+            read.update(re.findall(r'"(\w+)"', group))
+
+        documented = {key for spec in ACTIONS.values() for key in spec.properties}
+        documented |= set(ORDER_SCHEMA["properties"])
+        # depot_id never reaches the bridge: OpenTTD addresses depots by tile, and
+        # the adapter substitutes one before sending. reason is for the transcript.
+        missing = sorted(documented - read - {"depot_id", "reason", "orders"})
+        assert missing == [], f"documented but never read by the bridge: {missing}"
+
+    def test_every_order_flag_is_translated(self):
+        """A flag the agent is offered and the bridge drops is a schedule that
+        silently differs from the one asked for."""
+        flags = self.source[self.source.index("function OpenTTDBenchBridge::OrderFlags"):]
+        flags = flags[: flags.index("\n}")]
+        missing = [name for name in ORDER_FLAGS if name != "LOAD_ANY" and name not in flags]
+        assert missing == [], f"order flags the bridge ignores: {missing}"
+
+    def test_road_routing_goes_via_the_tile_vehicles_drive_on(self):
+        """The pathfinder cannot lay road out of a bay truck stop, so asked to
+        join two stops it reported that no route existed -- every time. That one
+        refusal is why no episode ever moved cargo: nothing could reach a station,
+        and OpenTTD sends no cargo to a station no vehicle has called at."""
+        source = self.source
+        connect = source[source.index("function OpenTTDBenchBridge::ConnectRoad"):]
+        connect = connect[: connect.index("\n/* The tile a vehicle uses")]
+        assert "RoadAccessTile" in connect
+        assert "JoinToRoad" in connect
+        assert "GetRoadStationFrontTile" in source
+
     def test_sections_are_dispatched_by_name_not_by_closure(self):
         """bindenv(this) resolves a closure's free variables against the instance,
         so an enclosing local becomes 'the index does not exist' at runtime.
@@ -378,6 +423,125 @@ class _LiveScenario:
         "openttd_map_size_y": 6,
         "competitors": 0,
     }
+
+
+@pytest.mark.skipif(
+    not LIVE,
+    reason="set OPENTTD_BENCH_LIVE=1 with an OpenTTD binary (scripts/fetch_openttd.sh)",
+)
+class TestLiveDelivery:
+    """Does a correct route move cargo and earn money?
+
+    This is the one property the whole benchmark rests on, and for a long time it
+    was false: no episode ever moved a single unit. Every score reported in that
+    period was a measurement of a broken pipeline rather than of a model.
+
+    It went unnoticed because the failure looked exactly like a legitimate zero.
+    A model that builds nothing scores nothing, and so did a model that built the
+    textbook coal route. Only a control with a known-good answer tells them
+    apart, so this is that control. It costs a year of game time; it is worth it.
+    """
+
+    def test_a_coal_route_delivers_and_earns(self, tmp_path):
+        environment = OpenTTDEnvironment(
+            allow_preview=True, work_dir=str(tmp_path / "haul"), admin_port=3989
+        )
+        try:
+            state = environment.reset(_LiveScenario(), 7)
+            terrain = state["map"]["terrain"]
+            taken: set[tuple[int, int]] = set()
+
+            def flat_near(tile):
+                for distance in range(1, 4):
+                    for dy in range(-distance, distance + 1):
+                        for dx in range(-distance, distance + 1):
+                            if max(abs(dx), abs(dy)) != distance:
+                                continue
+                            x, y = tile[0] + dx, tile[1] + dy
+                            if not (0 <= y < len(terrain) and 0 <= x < len(terrain[y])):
+                                continue
+                            if terrain[y][x] == "F" and (x, y) not in taken:
+                                taken.add((x, y))
+                                return [x, y]
+                return None
+
+            industries = state["industries"]
+            producers = [i for i in industries if "COAL" in (i.get("produces") or {})]
+            consumers = [i for i in industries if "COAL" in (i.get("accepts") or [])]
+            if not producers or not consumers:
+                pytest.skip("this map has no coal mine and power station pair")
+
+            load_site = flat_near(producers[0]["tile"])
+            drop_site = flat_near(consumers[0]["tile"])
+            assert load_site and drop_site, "no flat land beside the industries"
+
+            assert environment.apply({"action": "TakeLoan", "amount": 100_000}).ok
+            load = environment.apply(
+                {"action": "BuildStation", "kind": "TRUCK", "tile": load_site}
+            )
+            drop = environment.apply(
+                {"action": "BuildStation", "kind": "TRUCK", "tile": drop_site}
+            )
+            assert load.ok and drop.ok, (load.reason, drop.reason)
+
+            depot_site = flat_near(load_site)
+            depot = environment.apply(
+                {"action": "BuildDepot", "mode": "ROAD", "tile": depot_site}
+            )
+            assert depot.ok, depot.reason
+            assert "depot_id" in depot.created, "a new depot must be usable at once"
+
+            haul = environment.apply(
+                {"action": "ConnectRoad", "from": load_site, "to": drop_site}
+            )
+            assert haul.ok, haul.reason
+            spur = environment.apply(
+                {"action": "ConnectRoad", "from": depot_site, "to": load_site}
+            )
+            assert spur.ok, spur.reason
+
+            engines = [
+                e
+                for e in environment.observe()["available_engines"]
+                if e["kind"] == "TRUCK" and e["cargo"] == "COAL"
+            ]
+            assert engines, "no coal truck is available in this year"
+
+            bought = environment.apply({
+                "action": "PurchaseVehicle",
+                "depot_id": depot.created["depot_id"],
+                "engine_id": engines[0]["engine_id"],
+                "count": 3,
+                "orders": [
+                    {"station_id": load.created["station_id"], "flags": ["LOAD_FULL"]},
+                    {"station_id": drop.created["station_id"], "flags": ["UNLOAD_ALL"]},
+                ],
+            })
+            assert bought.ok, bought.reason
+            # count is not advisory: a fleet of one where three were paid for is a
+            # different route, and used to be reported as a complete purchase.
+            assert bought.created["count"] == 3, bought.created
+
+            def moved() -> int:
+                return sum(
+                    int(batch.get("transported", 0) or 0)
+                    for industry in environment.observe()["industries"]
+                    for batch in (industry.get("produces") or {}).values()
+                    if isinstance(batch, dict)
+                )
+
+            for _ in range(8):
+                environment.advance()
+                if moved() > 0:
+                    break
+
+            assert moved() > 0, (
+                "no cargo moved on a hand-built coal route: stations, road, depot "
+                "and trucks all reported success, so the failure is in the harness "
+                "rather than in any decision a model could make"
+            )
+        finally:
+            environment.close()
 
 
 @pytest.mark.skipif(

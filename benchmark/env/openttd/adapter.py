@@ -21,6 +21,7 @@ from __future__ import annotations
 import json
 import shutil
 import time
+from dataclasses import replace
 from pathlib import Path
 from typing import Any
 
@@ -607,7 +608,12 @@ class OpenTTDEnvironment:
             if name != "SkipTurn":
                 self._state_is_stale = True
             created = first.get("created") or {}
-            return ActionOutcome.accepted(**{str(k): v for k, v in created.items()})
+            outcome = ActionOutcome.accepted(**{str(k): v for k, v in created.items()})
+            # An accepted action can still have fallen short of what was asked --
+            # eight vehicles ordered, three affordable. The bridge says so; passing
+            # that on is what keeps a partial success from reading as a full one.
+            note = str(first.get("error") or "")
+            return replace(outcome, reason=note) if note else outcome
         return ActionOutcome.rejected(str(first.get("error") or "the game rejected this action"))
 
     def advance(self) -> TurnReport:

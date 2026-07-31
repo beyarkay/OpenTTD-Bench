@@ -182,7 +182,7 @@ Required fields are shown in bold. Every action is an exact JSON object; unknown
 
 | Action | Fields | Mutating | Description |
 |---|---|---|---|
-| `PurchaseVehicle` | `count`, **`depot_id`**, **`engine_id`**, `name`, `orders` | yes | Buy a vehicle from a depot and give it a route. The engine must be available in the current year and match the depot's mode. |
+| `PurchaseVehicle` | `cargo`, `count`, **`depot_id`**, **`engine_id`**, `name`, `orders` | yes | Buy a vehicle from a depot and give it a route. The engine must be available in the current year and match the depot's mode. |
 | `SellVehicle` | **`vehicle_id`** | yes | Sell a vehicle for its depreciated value. It must be stopped in a depot. |
 | `ModifyOrders` | **`orders`**, **`vehicle_id`** | yes | Replace a vehicle's schedule wholesale. |
 | `SendVehicleToDepot` | **`vehicle_id`** | yes | Order a vehicle to the nearest depot for servicing, which restores reliability. |

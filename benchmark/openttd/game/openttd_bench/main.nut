@@ -840,7 +840,7 @@ function OpenTTDBenchBridge::Perform(verb, action) {
             /* A signal needs the tile it faces; use the next tile along the track. */
             local front = ("towards" in action) ? TileOf(action.towards) : tile + 1;
             return Result(
-                GSRail.BuildSignal(tile, front, GSRail.SIGNALTYPE_NORMAL), "", "null");
+                GSRail.BuildSignal(tile, front, SignalType(action)), "", "null");
         }
         case "Terraform": {
             local tile = TileOf(action.tile);
@@ -864,7 +864,7 @@ function OpenTTDBenchBridge::Perform(verb, action) {
         case "SendVehicleToDepot":
             return Result(GSVehicle.SendVehicleToDepot(action.vehicle_id), "", "null");
         case "StartStopVehicle":
-            return Result(GSVehicle.StartStopVehicle(action.vehicle_id), "", "null");
+            return StartStopVehicle(action);
 
         /* -- admin and finance ----------------------------------------- */
         case "RenameStation":
@@ -898,10 +898,22 @@ function OpenTTDBenchBridge::Perform(verb, action) {
  * false, because "no route exists" and "you cannot afford it" call for different
  * decisions next turn. */
 function OpenTTDBenchBridge::ConnectRoad(action) {
-    local from = TileOf(TileField(action));
-    local to = TileOf(action.to);
-    if (from == to) {
+    local from_end = TileOf(TileField(action));
+    local to_end = TileOf(action.to);
+    if (from_end == to_end) {
         return Result(false, "from and to are the same tile", "null");
+    }
+
+    /* Route between the tiles vehicles drive on, not the buildings themselves --
+     * see RoadAccessTile. Connecting two truck stops is the ordinary case, and
+     * before this the pathfinder reported "no route exists" for every one of them. */
+    local from = RoadAccessTile(from_end);
+    local to = RoadAccessTile(to_end);
+
+    if (from == to) {
+        local shared = JoinToRoad(from_end, from) + JoinToRoad(to_end, to);
+        if (shared != "") return Result(false, shared, "null");
+        return Result(true, "", "{\"road_tiles\":0,\"bridges\":0,\"tunnels\":0,\"cost\":0}");
     }
 
     local finder = RoadPathFinder();
@@ -986,6 +998,10 @@ function OpenTTDBenchBridge::ConnectRoad(action) {
         path = ancestor;
     }
 
+    if (failure == "") {
+        failure = JoinToRoad(from_end, from) + JoinToRoad(to_end, to);
+    }
+
     local spent = before - GSCompany.GetBankBalance(GSCompany.COMPANY_SELF);
     local created = "{\"road_tiles\":" + built + ",\"bridges\":" + bridges +
                     ",\"tunnels\":" + tunnels + ",\"cost\":" + spent + "}";
@@ -998,6 +1014,34 @@ function OpenTTDBenchBridge::ConnectRoad(action) {
                       created);
     }
     return Result(true, "", created);
+}
+
+/* The tile a vehicle uses to reach whatever is on this one.
+ *
+ * A bay truck stop and a road depot are buildings, not road you can lay across:
+ * asked whether it can build road from a truck stop to each of its four
+ * neighbours, the pathfinder is told no four times and concludes no route exists.
+ * Vehicles enter these tiles from one particular side, and that side is where a
+ * road actually has to arrive. Drive-through stops are ordinary road and pass
+ * through unchanged. */
+function OpenTTDBenchBridge::RoadAccessTile(tile) {
+    if (GSRoad.IsRoadDepotTile(tile)) return GSRoad.GetRoadDepotFrontTile(tile);
+    if (GSRoad.IsRoadStationTile(tile) && !GSRoad.IsDriveThroughRoadStationTile(tile)) {
+        return GSRoad.GetRoadStationFrontTile(tile);
+    }
+    return tile;
+}
+
+/* Join a stop or depot to the road that now reaches its front tile. Road arriving
+ * beside a truck stop is not the same as road leading into it, and a stop nothing
+ * can drive into collects nothing for ever -- silently. */
+function OpenTTDBenchBridge::JoinToRoad(building, access) {
+    if (building == access) return "";
+    if (GSRoad.AreRoadTilesConnected(access, building)) return "";
+    GSRoad.BuildRoad(access, building);
+    if (GSRoad.AreRoadTilesConnected(access, building)) return "";
+    return "the road reached " + TileText(access) + " but nothing could drive from " +
+           "there into " + TileText(building) + ": " + ErrorText();
 }
 
 /* Clear every tile in the rectangle the action asks for.
@@ -1069,7 +1113,15 @@ function OpenTTDBenchBridge::BuildStationOfKind(kind, action) {
         return Result(ok, "", CreatedStation(tile, ok));
     }
     if (kind == "AIRPORT") {
-        local ok = GSAirport.BuildAirport(tile, GSAirport.AT_SMALL, GSStation.STATION_NEW);
+        local size = ("size" in action) ? action.size : "SMALL";
+        local type = GSAirport.AT_SMALL;
+        if (size == "LARGE") type = GSAirport.AT_LARGE;
+        else if (size == "INTERNATIONAL") type = GSAirport.AT_INTERNATIONAL;
+        else if (size != "SMALL") return Result(false, "unknown airport size '" + size + "'", "null");
+        if (!GSAirport.IsAirportInformationAvailable(type) || !GSAirport.IsValidAirportType(type)) {
+            return Result(false, "the " + size + " airport is not available in this year", "null");
+        }
+        local ok = GSAirport.BuildAirport(tile, type, GSStation.STATION_NEW);
         return Result(ok, "", CreatedStation(tile, ok));
     }
     if (kind == "DOCK") {
@@ -1079,6 +1131,34 @@ function OpenTTDBenchBridge::BuildStationOfKind(kind, action) {
     return Result(false, "unknown station kind '" + kind + "'", "null");
 }
 
+function OpenTTDBenchBridge::SignalType(action) {
+    local name = ("type" in action) ? action.type : "BLOCK";
+    if (name == "ENTRY") return GSRail.SIGNALTYPE_ENTRY;
+    if (name == "EXIT") return GSRail.SIGNALTYPE_EXIT;
+    if (name == "COMBO") return GSRail.SIGNALTYPE_COMBO;
+    if (name == "PATH") return GSRail.SIGNALTYPE_PBS;
+    if (name == "PATH_ONEWAY") return GSRail.SIGNALTYPE_PBS_ONEWAY;
+    return GSRail.SIGNALTYPE_NORMAL;
+}
+
+/* StartStopVehicle names the state it wants, so honour it rather than toggling.
+ * Toggling turned "make sure this is running" into "stop it" whenever the vehicle
+ * was already running -- the opposite of what was asked, reported as success. */
+function OpenTTDBenchBridge::StartStopVehicle(action) {
+    local vehicle = action.vehicle_id;
+    if (!GSVehicle.IsValidVehicle(vehicle)) {
+        return Result(false, "vehicle " + vehicle + " does not exist", "null");
+    }
+    if ("running" in action) {
+        local stopped = (GSVehicle.GetState(vehicle) == GSVehicle.VS_STOPPED);
+        local wanted_running = (action.running != 0);
+        if (wanted_running != stopped) {
+            return Result(true, "already " + (wanted_running ? "running" : "stopped"), "null");
+        }
+    }
+    return Result(GSVehicle.StartStopVehicle(vehicle), "", "null");
+}
+
 function OpenTTDBenchBridge::CreatedStation(tile, ok) {
     if (!ok) return "null";
     return "{\"station_id\":" + GSStation.GetStationID(tile) + "}";
@@ -1086,34 +1166,80 @@ function OpenTTDBenchBridge::CreatedStation(tile, ok) {
 
 function OpenTTDBenchBridge::BuildDepotOfMode(mode, action) {
     local tile = TileOf(TileField(action));
-    if (mode == "ROAD") {
-        local front = ("towards" in action) ? TileOf(action.towards) : NeighbourTile(tile);
-        return Result(GSRoad.BuildRoadDepot(tile, front), "", "null");
-    }
-    if (mode == "RAIL") {
-        local front = ("towards" in action) ? TileOf(action.towards) : NeighbourTile(tile);
-        return Result(GSRail.BuildRailDepot(tile, front), "", "null");
-    }
-    if (mode == "WATER") {
-        local front = ("towards" in action) ? TileOf(action.towards) : NeighbourTile(tile);
-        return Result(GSMarine.BuildWaterDepot(tile, front), "", "null");
-    }
-    return Result(false, "unknown depot mode '" + mode + "'", "null");
+    local front = ("towards" in action) ? TileOf(action.towards) : NeighbourTile(tile);
+    local ok = false;
+    if (mode == "ROAD") ok = GSRoad.BuildRoadDepot(tile, front);
+    else if (mode == "RAIL") ok = GSRail.BuildRailDepot(tile, front);
+    else if (mode == "WATER") ok = GSMarine.BuildWaterDepot(tile, front);
+    else return Result(false, "unknown depot mode '" + mode + "'", "null");
+
+    /* OpenTTD addresses a depot by its tile and issues no separate identifier, so
+     * that is what depot_id means here and in the observation. Returning it makes
+     * a depot usable the moment it is built: without it the only way to buy a
+     * vehicle at a depot just built was to guess its id from the next observation. */
+    return Result(ok, "", ok ? ("{\"depot_id\":" + tile + "}") : "null");
 }
 
 function OpenTTDBenchBridge::PurchaseVehicle(action) {
     local depot = TileOf(TileField(action));
     local engine = action.engine_id;
-    local vehicle = GSVehicle.BuildVehicle(depot, engine);
-    if (!GSVehicle.IsValidVehicle(vehicle)) {
-        return Result(false, "", "null");
+
+    local wanted = ("count" in action) ? action.count : 1;
+    if (wanted < 1) wanted = 1;
+    if (wanted > 20) wanted = 20;
+
+    local cargo = -1;
+    if ("cargo" in action) {
+        cargo = CargoByLabel(action.cargo);
+        if (cargo < 0) return Result(false, "no cargo called '" + action.cargo + "'", "null");
+        if (!GSEngine.CanRefitCargo(engine, cargo)) {
+            return Result(false, GSEngine.GetName(engine) + " cannot be refitted to " +
+                          action.cargo + "; choose an engine whose own cargo is " +
+                          action.cargo, "null");
+        }
     }
-    if ("name" in action) GSVehicle.SetName(vehicle, action.name);
-    ApplyOrders(vehicle, action);
-    /* Started explicitly: a vehicle bought and left in the depot earns nothing, and
-     * silently leaving it stopped would look like a working purchase. */
-    GSVehicle.StartStopVehicle(vehicle);
-    return Result(true, "", "{\"vehicle_id\":" + vehicle + "}");
+
+    local built = [];
+    local refused = "";
+    for (local index = 0; index < wanted; index++) {
+        local vehicle = (cargo < 0)
+            ? GSVehicle.BuildVehicle(depot, engine)
+            : GSVehicle.BuildVehicleWithRefit(depot, engine, cargo);
+        if (!GSVehicle.IsValidVehicle(vehicle)) {
+            refused = ErrorText();
+            break;
+        }
+        if ("name" in action && wanted == 1) GSVehicle.SetName(vehicle, action.name);
+        local orders = ApplyOrders(vehicle, action);
+        if (orders != "") {
+            GSVehicle.SellVehicle(vehicle);
+            return Result(false, orders, "null");
+        }
+        /* Started explicitly: a vehicle bought and left in the depot earns nothing, and
+         * silently leaving it stopped would look like a working purchase. */
+        GSVehicle.StartStopVehicle(vehicle);
+        built.push(vehicle);
+    }
+
+    if (built.len() == 0) return Result(false, refused, "null");
+
+    local ids = "[";
+    foreach (position, vehicle in built) {
+        if (position > 0) ids = ids + ",";
+        ids = ids + vehicle;
+    }
+    ids = ids + "]";
+
+    /* A short delivery is said out loud. Returning three vehicles when eight were
+     * asked for, with no comment, is the shape of bug that has already been read as
+     * a working purchase more than once. */
+    local message = (built.len() < wanted)
+        ? ("bought " + built.len() + " of " + wanted + " -- " +
+           (refused != "" ? refused : "the game refused the rest"))
+        : "";
+    return Result(true, message,
+                  "{\"vehicle_id\":" + built[0] + ",\"vehicle_ids\":" + ids +
+                  ",\"count\":" + built.len() + "}");
 }
 
 function OpenTTDBenchBridge::ModifyOrders(action) {
@@ -1127,22 +1253,49 @@ function OpenTTDBenchBridge::ModifyOrders(action) {
     for (local index = count - 1; index >= 0; index--) {
         GSOrder.RemoveOrder(vehicle, index);
     }
-    ApplyOrders(vehicle, action);
+    local orders = ApplyOrders(vehicle, action);
+    if (orders != "") return Result(false, orders, "null");
     return Result(true, "", "null");
 }
 
+/* Give a vehicle its schedule. Returns "" when every order took, or a description
+ * of the first that did not: a vehicle carrying half a schedule drives a route
+ * nobody asked for, and it should not be left running as though it were correct. */
 function OpenTTDBenchBridge::ApplyOrders(vehicle, action) {
-    if (!("orders" in action)) return;
-    foreach (order in action.orders) {
+    if (!("orders" in action)) return "";
+    foreach (position, order in action.orders) {
         local station = ("station_id" in order) ? order.station_id : -1;
         if (station < 0) continue;
-        local tile = GSBaseStation.GetLocation(station);
-        local flags = GSOrder.OF_NONE;
-        if ("full_load" in order && order.full_load != 0) {
-            flags = GSOrder.OF_FULL_LOAD_ANY;
+        if (!GSStation.IsValidStation(station)) {
+            return "order " + position + ": station " + station + " does not exist";
         }
-        GSOrder.AppendOrder(vehicle, tile, flags);
+        local tile = GSBaseStation.GetLocation(station);
+        local flags = ("flags" in order) ? order.flags : GSOrder.OF_NONE;
+        if (!GSOrder.AppendOrder(vehicle, tile, flags)) {
+            /* Retried without the flags so the difference between "this stop is
+             * unreachable" and "that combination of loading flags is not allowed
+             * here" shows up in the message rather than as one opaque refusal. */
+            local plain = GSOrder.AppendOrder(vehicle, tile, GSOrder.OF_NONE);
+            if (plain) {
+                GSOrder.RemoveOrder(vehicle, GSOrder.GetOrderCount(vehicle) - 1);
+                return "order " + position + " at " + GSBaseStation.GetName(station) +
+                       ": those loading flags are not allowed there";
+            }
+            return "order " + position + " at " + GSBaseStation.GetName(station) +
+                   ": " + ErrorText();
+        }
     }
+    return "";
+}
+
+/* OpenTTD's cargo ids are per-game, so a label such as "COAL" has to be looked up
+ * rather than hardcoded. */
+function OpenTTDBenchBridge::CargoByLabel(label) {
+    local cargoes = GSCargoList();
+    for (local cargo = cargoes.Begin(); !cargoes.IsEnd(); cargo = cargoes.Next()) {
+        if (GSCargo.GetCargoLabel(cargo) == label) return cargo;
+    }
+    return -1;
 }
 
 /* ------------------------------------------------------------------ */
@@ -1285,6 +1438,18 @@ function OpenTTDBenchBridge::ExtractNumber(text, key) {
     return digits.tointeger();
 }
 
+function OpenTTDBenchBridge::ExtractBool(text, key) {
+    local needle = "\"" + key + "\"";
+    local at = text.find(needle);
+    if (at == null) return null;
+    local colon = text.find(":", at + needle.len());
+    if (colon == null) return null;
+    local tail = text.slice(colon + 1, (colon + 8 < text.len()) ? colon + 8 : text.len());
+    if (tail.find("true") != null) return 1;
+    if (tail.find("false") != null) return 0;
+    return null;
+}
+
 function OpenTTDBenchBridge::ParseBatch(text) {
     /* The Python side sends one action per element, so the batch is split on
      * top-level braces inside the "batch" array. */
@@ -1319,13 +1484,17 @@ function OpenTTDBenchBridge::ParseAction(text) {
     local action = {};
     action.action <- ExtractString(text, "action");
     foreach (key in ["amount", "station_id", "vehicle_id", "engine_id", "count",
-                     "platforms", "length", "full_load"]) {
+                     "platforms", "length"]) {
         local value = ExtractNumber(text, key);
         if (value != null) action[key] <- value;
     }
-    foreach (key in ["name", "kind", "mode", "direction"]) {
+    foreach (key in ["name", "kind", "mode", "direction", "cargo", "size", "type"]) {
         local value = ExtractString(text, key);
         if (value != "") action[key] <- value;
+    }
+    foreach (key in ["running"]) {
+        local value = ExtractBool(text, key);
+        if (value != null) action[key] <- value;
     }
     foreach (key in ["from", "to", "tile", "towards"]) {
         local pair = ExtractPair(text, key);
@@ -1360,7 +1529,7 @@ function OpenTTDBenchBridge::ParseOrders(text) {
                 local order = {};
                 local station = ExtractNumber(body, "station_id");
                 if (station != null) order.station_id <- station;
-                if (body.find("FULL_LOAD") != null) order.full_load <- 1;
+                order.flags <- OrderFlags(body);
                 orders.push(order);
                 start = -1;
             }
@@ -1370,6 +1539,38 @@ function OpenTTDBenchBridge::ParseOrders(text) {
         index = index + 1;
     }
     return orders;
+}
+
+/* The order's "flags" list, as the bit set GSOrder wants.
+ *
+ * Only the flags array is searched, not the whole order: "LOAD_ANY" appears inside
+ * a station named "Loaddon Anyworth" as readily as inside a flag, and a schedule
+ * that quietly acquires a flag nobody asked for is worse than one that errors. */
+function OpenTTDBenchBridge::OrderFlags(body) {
+    local names = ExtractArrayBody(body, "flags");
+    if (names == null) return GSOrder.OF_NONE;
+
+    local flags = GSOrder.OF_NONE;
+    if (names.find("LOAD_FULL") != null) flags = flags | GSOrder.OF_FULL_LOAD_ANY;
+    if (names.find("NO_LOAD") != null) flags = flags | GSOrder.OF_NO_LOAD;
+    /* "unload everything, take nothing" is two OpenTTD flags, not one. */
+    if (names.find("UNLOAD_ALL") != null) {
+        flags = flags | GSOrder.OF_UNLOAD | GSOrder.OF_NO_LOAD;
+    }
+    if (names.find("TRANSFER") != null) flags = flags | GSOrder.OF_TRANSFER;
+    if (names.find("NO_UNLOAD") != null) flags = flags | GSOrder.OF_NO_UNLOAD;
+    return flags;
+}
+
+function OpenTTDBenchBridge::ExtractArrayBody(text, key) {
+    local needle = "\"" + key + "\"";
+    local at = text.find(needle);
+    if (at == null) return null;
+    local open = text.find("[", at);
+    if (open == null) return null;
+    local close = text.find("]", open);
+    if (close == null) return null;
+    return text.slice(open + 1, close);
 }
 
 function OpenTTDBenchBridge::ExtractPair(text, key) {
