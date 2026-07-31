@@ -225,8 +225,8 @@ with nothing installed.
 ## Status
 
 **The loop is closed and verified against a live OpenTTD 14.1 build.** The
-GameScript bridge loads, all ten state sections extract cleanly, terrain pages and
-caches, and all 20 actions reach the game. A verified run builds two truck stations
+GameScript bridge loads, all ten state sections extract cleanly, the map is read
+and re-read as the agent changes it, and all 20 actions reach the game. A verified run builds two truck stations
 and a depot, lays road, buys a truck with orders, renames, terraforms, demolishes,
 and advances a month with the vehicle moving. Real models play full episodes
 through it: parseable replies, accepted actions, plans held across turns.
