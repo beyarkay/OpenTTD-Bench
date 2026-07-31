@@ -72,11 +72,50 @@ class TestColourMeansModel:
         dashes = {trace["line"]["dash"] for trace in _specs(html)[0]["traces"]}
         assert len(dashes) == 2, dashes
 
-    def test_one_legend_entry_per_model_not_per_episode(self):
+    def test_there_is_one_model_entry_and_one_entry_per_episode(self):
         html = render_comparison(
             [_episode("luna", 1), _episode("luna", 2), _episode("terra", 3)]
         )
-        assert html.count('<span class="swatch"') == 2
+        assert html.count('class="legend-item legend-model"') == 2
+        assert html.count('class="legend-item legend-seed"') == 3
+
+
+class TestTheLegendDrivesEveryPlot:
+    """Plotly gives each chart its own legend, and clicking it hides a line on
+    that chart alone. The question here is what everything looks like without a
+    run, and answering it by clicking through nineteen legends is not an answer.
+
+    The clicking itself is exercised against a real DOM (jsdom) rather than here;
+    what these hold is the contract that makes it work -- that a trace can be
+    found from its legend button by name, with no index bookkeeping in between.
+    """
+
+    def test_each_plot_hides_its_own_legend(self):
+        html = render_comparison([_episode("luna", 1)])
+        for spec in _specs(html):
+            assert spec["layout"]["showlegend"] is False
+
+    def test_every_episode_button_names_a_trace_that_exists(self):
+        html = render_comparison(
+            [_episode("luna", 1), _episode("luna", 2), _episode("terra", 3)]
+        )
+        buttons = set(re.findall(r'data-trace="([^"]+)"', html))
+        drawn = {trace["name"] for spec in _specs(html) for trace in spec["traces"]}
+        assert buttons == drawn
+
+    def test_a_model_button_matches_exactly_its_own_episodes(self):
+        """Matching is by name prefix, so a model whose name is a prefix of
+        another -- 'gpt-5' and 'gpt-5-mini' -- must not drag the other's lines
+        with it. The separator is part of the prefix for that reason."""
+        html = render_comparison([_episode("gpt-5", 1), _episode("gpt-5-mini", 1)])
+        drawn = {trace["name"] for spec in _specs(html) for trace in spec["traces"]}
+        matched = [name for name in drawn if name.startswith("gpt-5 · ")]
+        assert len(matched) == 1
+
+    def test_the_toggle_script_is_on_the_page(self):
+        html = render_comparison([_episode("luna", 1)])
+        assert "Plotly.restyle" in html
+        assert "legendonly" in html
 
 
 class TestItSaysWhenRunsAreNotComparable:

@@ -214,18 +214,101 @@ def _panel(
 
 
 def _legend(episodes: Sequence[EpisodeLine], colours: dict[str, str]) -> str:
-    rows = []
+    """A legend that controls all nineteen plots at once.
+
+    Plotly gives every chart its own legend, and clicking one hides a line on
+    that chart only -- which is the opposite of what you want here. The question
+    is "what does everything look like without this run", and answering it by
+    clicking through nineteen legends is not answering it.
+
+    So the legend lives outside the plots: clicking a model hides every episode
+    of it everywhere, clicking one episode hides just that line everywhere.
+    """
+    groups = []
     for model, colour in colours.items():
-        mine = [episode for episode in episodes if episode.model == model]
-        seeds = sorted({episode.seed for episode in mine})
-        rows.append(
-            f'<li><span class="swatch" style="background:{_escape(colour)}"></span>'
-            f"<strong>{_escape(model)}</strong> "
-            f'<span class="muted small">{len(mine)} episode(s), '
-            f'seed{"s" if len(seeds) > 1 else ""} {", ".join(str(s) for s in seeds)}'
-            f"</span></li>"
+        mine = sorted(
+            (episode for episode in episodes if episode.model == model),
+            key=lambda episode: (episode.scenario_id, episode.seed),
         )
-    return f'<ul class="legend">{"".join(rows)}</ul>'
+        seeds = "".join(
+            "<li>"
+            f'<button type="button" class="legend-item legend-seed" '
+            f'data-trace="{_escape(episode.label)}" aria-pressed="true">'
+            f'<span class="swatch swatch-{_escape(SEED_DASHES[index % len(SEED_DASHES)])}" '
+            f'style="background:{_escape(colour)}"></span>'
+            f"{_escape(episode.scenario_id)} · seed {episode.seed}"
+            "</button></li>"
+            for index, episode in enumerate(mine)
+        )
+        groups.append(
+            '<li class="legend-group">'
+            f'<button type="button" class="legend-item legend-model" '
+            f'data-model="{_escape(model)}" aria-pressed="true">'
+            f'<span class="swatch" style="background:{_escape(colour)}"></span>'
+            f"<strong>{_escape(model)}</strong> "
+            f'<span class="muted small">{len(mine)} episode(s)</span>'
+            "</button>"
+            f'<ul class="legend-seeds">{seeds}</ul>'
+            "</li>"
+        )
+    return (
+        '<p class="muted small">Click a model to hide it on every plot; click one '
+        "episode to hide just that line.</p>"
+        f'<ul class="legend">{"".join(groups)}</ul>'
+        + _legend_script()
+    )
+
+
+def _legend_script() -> str:
+    """Toggle traces by name across every plot on the page.
+
+    Traces are matched on their name, which is the episode's label, so this needs
+    no index bookkeeping between Python and the browser -- the one thing that
+    would silently rot as panels are added or dropped.
+    """
+    return """<script>
+(function () {
+  var hidden = Object.create(null);
+  function plots() { return document.querySelectorAll('.js-plotly-plot'); }
+  function apply() {
+    plots().forEach(function (node) {
+      if (!node.data) return;
+      var indices = [], visible = [];
+      node.data.forEach(function (trace, index) {
+        indices.push(index);
+        visible.push(hidden[trace.name] ? 'legendonly' : true);
+      });
+      if (indices.length) Plotly.restyle(node, {visible: visible}, indices);
+    });
+  }
+  function labelsFor(button) {
+    if (button.dataset.trace) return [button.dataset.trace];
+    var model = button.dataset.model;
+    return Array.prototype.map.call(
+      document.querySelectorAll('.legend-seed'), function (seed) { return seed.dataset.trace; }
+    ).filter(function (label) { return label.indexOf(model + ' \\u00b7 ') === 0; });
+  }
+  function paint() {
+    document.querySelectorAll('.legend-item').forEach(function (button) {
+      var labels = labelsFor(button);
+      var off = labels.length > 0 && labels.every(function (l) { return hidden[l]; });
+      button.setAttribute('aria-pressed', off ? 'false' : 'true');
+      button.classList.toggle('is-off', off);
+    });
+  }
+  document.addEventListener('click', function (event) {
+    var button = event.target.closest ? event.target.closest('.legend-item') : null;
+    if (!button) return;
+    var labels = labelsFor(button);
+    var turningOff = labels.some(function (label) { return !hidden[label]; });
+    labels.forEach(function (label) {
+      if (turningOff) { hidden[label] = true; } else { delete hidden[label]; }
+    });
+    paint();
+    apply();
+  });
+})();
+</script>"""
 
 
 def _runs_table(episodes: Sequence[EpisodeLine]) -> str:
@@ -310,9 +393,28 @@ def _document(body: str) -> str:
         + "<style>"
         ".panels{display:grid;grid-template-columns:repeat(auto-fit,minmax(340px,1fr));gap:1rem}"
         ".panel{border:1px solid var(--rule);border-radius:8px;padding:.25rem}"
-        ".legend{list-style:none;padding:0;display:flex;flex-wrap:wrap;gap:1rem;margin:1rem 0}"
-        ".legend li{display:flex;align-items:center;gap:.4rem}"
-        ".swatch{width:1rem;height:1rem;border-radius:3px;display:inline-block}"
+        ".legend{list-style:none;padding:0;display:flex;flex-wrap:wrap;"
+        "gap:.5rem 1.5rem;margin:1rem 0}"
+        ".legend-group{display:flex;flex-direction:column;gap:.15rem}"
+        ".legend-seeds{list-style:none;padding:0 0 0 1.1rem;margin:0}"
+        ".legend-item{display:flex;align-items:center;gap:.45rem;background:none;"
+        "border:0;padding:.15rem .3rem;border-radius:5px;cursor:pointer;"
+        "font:inherit;color:inherit;text-align:left;width:100%}"
+        ".legend-item:hover{background:var(--surface-alt,rgba(127,127,127,.12))}"
+        ".legend-item:focus-visible{outline:2px solid currentColor;outline-offset:1px}"
+        # A hidden run stays legible rather than vanishing: it is still a run you
+        # can click back on, and it should read as switched off, not as absent.
+        ".legend-item.is-off{opacity:.42}"
+        ".legend-item.is-off .swatch{background:transparent!important;"
+        "box-shadow:inset 0 0 0 2px currentColor}"
+        ".swatch{width:.9rem;height:.9rem;border-radius:3px;display:inline-block;"
+        "flex:0 0 auto}"
+        # Seed swatches echo the line style they stand for, so the legend and the
+        # plot agree about which line is which.
+        ".swatch-dash{border-radius:1px;height:.32rem}"
+        ".swatch-dot{border-radius:50%;width:.55rem;height:.55rem;margin:0 .18rem}"
+        ".swatch-dashdot{border-radius:1px;height:.32rem;width:.7rem}"
+        ".swatch-longdash{border-radius:1px;height:.32rem;width:1.1rem}"
         "</style>"
         # In the head, not at the end of the body: each chart emits an inline
         # script that registers itself as the body is parsed, so the registry has
