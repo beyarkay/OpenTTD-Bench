@@ -270,9 +270,10 @@ class TestGameScriptSource:
 
         documented = {key for spec in ACTIONS.values() for key in spec.properties}
         documented |= set(ORDER_SCHEMA["properties"])
-        # depot_id never reaches the bridge: OpenTTD addresses depots by tile, and
-        # the adapter substitutes one before sending. reason is for the transcript.
-        missing = sorted(documented - read - {"depot_id", "reason", "orders"})
+        # depot_tile never reaches the bridge under that name: it *is* the tile, so
+        # the adapter moves it onto `tile` before sending. reason is for the
+        # transcript.
+        missing = sorted(documented - read - {"depot_tile", "reason", "orders"})
         assert missing == [], f"documented but never read by the bridge: {missing}"
 
     def test_every_order_flag_is_translated(self):
@@ -319,9 +320,14 @@ class TestGameScriptSource:
         import re
         from pathlib import Path
 
+        from benchmark.env.actions import ACTIONS
         from benchmark.env.openttd.adapter import OpenTTDEnvironment, _terrain_windows
 
         environment = OpenTTDEnvironment.__new__(OpenTTDEnvironment)
+        # The prompt names action fields as well as observation fields, and both
+        # have to exist. Taken from the registry so a renamed field cannot stay
+        # in the prompt under its old name.
+        action_fields = {key for spec in ACTIONS.values() for key in spec.properties}
         published = {
             # Top-level observation keys, from the one place that builds them.
             "protocol_version", "turn", "turns_remaining", "date", "days_per_turn",
@@ -342,6 +348,7 @@ class TestGameScriptSource:
         environment._terrain = environment._terrain_opening = ["FF", "FF"]
         published |= set(environment._map_view({"width": 2, "height": 2}, {}))
         published |= set(_terrain_windows(["FF", "FF"], [(0, 0)], 1, 2, 2, ["a mine"])[0])
+        published |= action_fields
 
         named: set[str] = set()
         for path in (Path(__file__).resolve().parent.parent / "benchmark" / "prompts" / "v1").glob("*.md"):
@@ -363,6 +370,52 @@ class TestGameScriptSource:
             if not line.strip().startswith(("*", "/*", "//"))
         ]
         assert not any("bindenv" in line for line in code)
+
+
+class TestADepotIsAPlaceNotAnId:
+    """`depot_id` held OpenTTD's raw tile index and read like `station_id`.
+
+    Station ids are a small counter from 0. Depot "ids" were numbers like 15194.
+    Across five runs, half of every refusal was a model guessing at one: "there is
+    no depot with id 0", "id 1", or an id exactly one above a depot that existed.
+    A depot is a place, so it is now named the way every other place is.
+    """
+
+    def test_a_depot_publishes_no_id_to_guess_at(self):
+        from benchmark.env.openttd.adapter import OpenTTDEnvironment
+
+        environment = OpenTTDEnvironment.__new__(OpenTTDEnvironment)
+        view = environment._depot_view({"depot_id": 15194, "tile": [88, 59], "mode": "ROAD"})
+        assert "depot_id" not in view
+        assert view["tile"] == [88, 59]
+
+    def test_buying_a_vehicle_asks_for_a_tile(self):
+        from benchmark.env.actions import ACTIONS
+
+        spec = ACTIONS["PurchaseVehicle"]
+        assert "depot_tile" in spec.schema["required"]
+        assert "depot_id" not in spec.properties
+        assert spec.properties["depot_tile"]["type"] == "array"
+
+    def test_the_tile_is_moved_onto_the_field_the_bridge_reads(self):
+        from benchmark.env.openttd.adapter import OpenTTDEnvironment
+
+        environment = OpenTTDEnvironment.__new__(OpenTTDEnvironment)
+        resolved = environment._resolve_ids(
+            {"action": "PurchaseVehicle", "depot_tile": [88, 59], "engine_id": 12}
+        )
+        assert resolved["tile"] == [88, 59]
+        assert "depot_tile" not in resolved
+
+    def test_no_action_field_called_id_actually_holds_a_tile(self):
+        """The whole failure was one field's name promising a counter and
+        delivering a coordinate. Nothing named `*_id` may be a tile again."""
+        from benchmark.env.actions import ACTIONS, TILE_SCHEMA
+
+        for name, spec in ACTIONS.items():
+            for field, schema in spec.properties.items():
+                if field.endswith("_id"):
+                    assert schema != TILE_SCHEMA, f"{name}.{field} is a tile named as an id"
 
 
 class TestTheClockOnlyRunsWhenAsked:
@@ -769,7 +822,10 @@ class TestLiveDelivery:
                 {"action": "BuildDepot", "mode": "ROAD", "tile": depot_site}
             )
             assert depot.ok, depot.reason
-            assert "depot_id" in depot.created, "a new depot must be usable at once"
+            assert depot.created.get("depot_tile") == depot_site, (
+                "a new depot must be usable at once, named by the tile it was "
+                "asked for rather than by an id the agent has to guess"
+            )
 
             haul = environment.apply(
                 {"action": "ConnectRoad", "from": load_site, "to": drop_site}
@@ -789,7 +845,7 @@ class TestLiveDelivery:
 
             bought = environment.apply({
                 "action": "PurchaseVehicle",
-                "depot_id": depot.created["depot_id"],
+                "depot_tile": depot.created["depot_tile"],
                 "engine_id": engines[0]["engine_id"],
                 "count": 3,
                 "orders": [

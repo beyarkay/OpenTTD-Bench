@@ -372,7 +372,7 @@ class HeuristicProvider(Provider):
                     [
                         {
                             "action": "PurchaseVehicle",
-                            "depot_id": depot["depot_id"],
+                            "depot_tile": list(depot["tile"]),
                             "engine_id": engine["engine_id"],
                             "count": count,
                             "cargo": cargo,

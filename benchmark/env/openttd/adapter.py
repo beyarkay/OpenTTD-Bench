@@ -632,7 +632,11 @@ class OpenTTDEnvironment:
                 if not (isinstance(tile, (list, tuple)) and len(tile) == 2):
                     continue
                 anchors.append((int(tile[0]), int(tile[1])))
-                names.append(str(entry.get("name") or f"depot {entry.get('depot_id')}"))
+                # A depot has no name and no id, so it is named by where it is --
+                # which is also how an action refers to it.
+                names.append(
+                    str(entry.get("name") or f"your depot at [{tile[0]},{tile[1]}]")
+                )
 
         return {
             "width": width,
@@ -745,14 +749,17 @@ class OpenTTDEnvironment:
     def _depot_view(depot: dict[str, Any]) -> dict[str, Any]:
         """A depot in the benchmark's vocabulary.
 
-        OpenTTD addresses depots by tile and has no separate id, so the tile index
-        is the identity; ``tile`` is kept alongside because the bridge's action
-        path needs it. ``kind`` is the vehicle kind the depot serves, which the
-        semantic validator compares against the engine being bought.
+        A depot has no id, only a place: OpenTTD addresses depots by tile and has
+        no separate identifier. It used to be published as ``depot_id`` holding
+        the raw tile index, which read exactly like ``station_id`` -- a small
+        counter -- and models duly guessed at it. Across five runs half of every
+        refusal was "there is no depot with id 0", or an id one above a real one.
+
+        ``kind`` is the vehicle kind the depot serves, which the semantic
+        validator compares against the engine being bought.
         """
         mode = str(depot.get("mode", "ROAD"))
         return {
-            "depot_id": depot.get("depot_id"),
             "kind": MODE_TO_VEHICLE_KIND.get(mode, "TRUCK"),
             "mode": mode,
             "tile": depot.get("tile"),
@@ -805,12 +812,11 @@ class OpenTTDEnvironment:
         }
 
     def _resolve_ids(self, action: dict[str, Any]) -> dict[str, Any]:
-        """Turn benchmark ids into the tiles the bridge builds with.
+        """Turn the benchmark's vocabulary into what the bridge builds with.
 
-        The action vocabulary refers to a depot by id, but OpenTTD addresses
-        depots by tile and has no separate identifier -- so an action naming a
-        depot arrives at the bridge with nothing to act on unless the tile is
-        attached here.
+        An action names a depot by the tile it stands on, which is also how the
+        bridge addresses it -- so this only has to move it onto the field the
+        bridge reads.
         """
         resolved = dict(action)
         # Cargo travels in the benchmark's vocabulary and the bridge only knows
@@ -819,13 +825,9 @@ class OpenTTDEnvironment:
         if "cargo" in resolved:
             resolved["cargo"] = cargo_label(str(resolved["cargo"]))
 
-        depot_id = resolved.get("depot_id")
-        if depot_id is None or "tile" in resolved:
-            return resolved
-        for depot in self.observe().get("depots") or []:
-            if depot.get("depot_id") == depot_id:
-                resolved["tile"] = depot.get("tile")
-                break
+        depot_tile = resolved.pop("depot_tile", None)
+        if depot_tile is not None and "tile" not in resolved:
+            resolved["tile"] = list(depot_tile)
         return resolved
 
     def apply(self, action: dict[str, Any]) -> ActionOutcome:
@@ -836,17 +838,18 @@ class OpenTTDEnvironment:
                 f"Implemented: {', '.join(sorted(BRIDGE_ACTIONS))}"
             )
         resolved = self._resolve_ids(action)
-        # A depot id that matches nothing reaches the bridge as no tile at all,
-        # and the game refuses it with a bare ERR_UNKNOWN -- which tells the agent
-        # nothing about the one thing that was wrong.
-        if resolved.get("depot_id") is not None and "tile" not in resolved:
-            known = [
-                str(depot.get("depot_id")) for depot in self.observe().get("depots") or []
-            ]
-            return ActionOutcome.rejected(
-                f"there is no depot with id {resolved['depot_id']}. "
-                + (f"Depots you own: {', '.join(known)}" if known else "You own no depots yet.")
-            )
+        # A tile with no depot on it reaches the bridge as an ordinary tile, and
+        # the game refuses the purchase with a bare ERR_UNKNOWN -- which tells the
+        # agent nothing about the one thing that was wrong.
+        if action.get("depot_tile") is not None:
+            owned = [list(depot["tile"]) for depot in self.observe().get("depots") or []
+                     if depot.get("tile")]
+            if list(action["depot_tile"]) not in owned:
+                return ActionOutcome.rejected(
+                    f"you have no depot at {list(action['depot_tile'])}. "
+                    + (f"Your depots are at: {', '.join(str(tile) for tile in owned)}"
+                       if owned else "You own no depots yet; build one first.")
+                )
         self._send({"cmd": "actions", "batch": [resolved]})
         # Not the default 60s. A single legal action can take most of a minute:
         # ConnectRoad hands routing to OpenTTD's pathfinder, and a 306-tile route
@@ -870,6 +873,17 @@ class OpenTTDEnvironment:
             if name != "SkipTurn":
                 self._state_is_stale = True
             created = first.get("created") or {}
+            # The bridge reports a new depot as OpenTTD's tile index, because that
+            # is what the game calls a depot. The agent names a depot by its tile,
+            # so hand back the tile it just asked to build on -- the same place,
+            # in the form it can act on, and read from the action rather than
+            # unpacked from an index by arithmetic the game owns.
+            if "depot_id" in created:
+                created = {
+                    key: value for key, value in created.items() if key != "depot_id"
+                }
+                if action.get("tile") is not None:
+                    created["depot_tile"] = list(action["tile"])
             self._structures_built["bridges"] += int(created.get("bridges", 0) or 0)
             self._structures_built["tunnels"] += int(created.get("tunnels", 0) or 0)
             if name == "BuildBridge":

@@ -201,6 +201,22 @@ class TestReadingRunsFromDisk:
         assert episodes[0].company_value == 4200
         assert episodes[0].label == "gpt-5.6-luna · default · seed 7"
 
+    def test_the_protocol_version_is_found_wherever_the_manifest_files_it(self, tmp_path):
+        """It is filed under `versions` by the manifest and at the top level by
+        older summaries. Reading only one published every run as protocol "?",
+        which suppressed the very warning this page exists to raise."""
+        for manifest in (
+            {"versions": {"protocol_version": "3"}},
+            {"protocol_version": "3"},
+        ):
+            path = tmp_path / "run_summary.json"
+            path.write_text(json.dumps({
+                "run_id": "r",
+                "manifest": manifest,
+                "episodes": [{"scenario_id": "d", "seed": 1, "series": {"turn": [1], "cash": [1]}}],
+            }), encoding="utf-8")
+            assert load_episodes(path)[0].protocol_version == "3"
+
     def test_building_writes_a_page_for_a_directory_of_runs(self, tmp_path):
         for index, model in enumerate(("luna", "terra")):
             directory = tmp_path / f"run-{model}"
@@ -227,3 +243,112 @@ class TestReadingRunsFromDisk:
         assert written.exists()
         text = written.read_text(encoding="utf-8")
         assert "luna" in text and "terra" in text
+
+
+class TestRunsStillBeingPlayed:
+    """A run writes manifest.json when it starts and run_summary.json when it
+    finishes. Reading only the second means waiting an hour to see the first turn
+    of an experiment, which is no way to watch one.
+    """
+
+    @staticmethod
+    def _started_run(root, model, seed, turns):
+        run = root / f"run-{model}-{seed}"
+        (run / "episodes" / "default" / f"seed-{seed}" / "turns").mkdir(parents=True)
+        (run / "manifest.json").write_text(json.dumps({
+            "run_id": run.name,
+            "provider": {"provider": "codex", "model": model},
+            "versions": {"protocol_version": "3"},
+            "agent_config": {"digest": "abc"},
+        }), encoding="utf-8")
+        for turn in range(1, turns + 1):
+            directory = (
+                run / "episodes" / "default" / f"seed-{seed}" / "turns" / f"turn-{turn:04d}"
+            )
+            directory.mkdir()
+            (directory / "turn.json").write_text(json.dumps({
+                "turn": turn,
+                "date": f"1950-{turn:02d}-01",
+                "financial": {"company_value": turn * 100, "cash": 1000},
+                "logistics": {"vehicles": turn},
+                "infrastructure": {"stations": 2},
+                "actions": [{"accepted": True}, {"accepted": False}],
+            }), encoding="utf-8")
+        return run
+
+    def test_a_started_run_is_found_and_read(self, tmp_path):
+        from benchmark.dashboard.compare import discover_in_flight, load_in_flight
+
+        self._started_run(tmp_path, "luna", 1, 3)
+        found = discover_in_flight(tmp_path)
+        assert len(found) == 1
+        lines = load_in_flight(found[0])
+        assert len(lines) == 1
+        assert lines[0].turns == 3
+        assert lines[0].in_flight is True
+        assert lines[0].series["company_value"] == [100.0, 200.0, 300.0]
+        assert lines[0].series["actions_rejected"] == [1.0, 1.0, 1.0]
+
+    def test_a_finished_run_is_not_read_twice(self, tmp_path):
+        """It has both files; the summary is the authority, and reading the turn
+        directories as well would draw every finished episode twice."""
+        from benchmark.dashboard.compare import discover_in_flight
+
+        run = self._started_run(tmp_path, "luna", 1, 2)
+        (run / "run_summary.json").write_text("{}", encoding="utf-8")
+        assert discover_in_flight(tmp_path) == []
+
+    def test_a_running_line_says_so_where_it_is_read(self, tmp_path):
+        from benchmark.dashboard.compare import collect, render_comparison
+
+        self._started_run(tmp_path, "luna", 1, 3)
+        episodes = collect([tmp_path])
+        assert episodes[0].label.endswith("(running)")
+        assert "still being played" in render_comparison(episodes)
+
+    def test_a_turn_caught_mid_write_costs_that_turn_not_the_run(self, tmp_path):
+        """The page is built while runs are writing, so a half-written turn is
+        expected rather than exceptional."""
+        from benchmark.dashboard.compare import load_in_flight
+
+        run = self._started_run(tmp_path, "luna", 1, 3)
+        broken = run / "episodes" / "default" / "seed-1" / "turns" / "turn-0003" / "turn.json"
+        broken.write_text('{"turn": 3, "date"', encoding="utf-8")
+        lines = load_in_flight(run)
+        assert lines and lines[0].turns == 2
+
+    def test_finished_and_running_runs_appear_on_one_page(self, tmp_path):
+        from benchmark.dashboard.compare import build_comparison
+
+        self._started_run(tmp_path / "live", "luna", 1, 2)
+        archive = tmp_path / "done"
+        archive.mkdir()
+        (archive / "old.json").write_text(json.dumps({
+            "run_id": "old",
+            "manifest": {
+                "provider": {"model": "terra"},
+                "versions": {"protocol_version": "3"},
+            },
+            "episodes": [{
+                "scenario_id": "default", "seed": 9, "turns": 2, "company_value": 5,
+                "series": {"turn": [1, 2], "company_value": [1, 5]},
+            }],
+        }), encoding="utf-8")
+        written = build_comparison(archive, tmp_path / "live", output=tmp_path / "c.html")
+        text = written.read_text(encoding="utf-8")
+        assert "luna" in text and "terra" in text
+        assert "still being played" in text
+
+    def test_the_running_series_matches_what_the_runner_would_store(self, tmp_path):
+        """Both go through the same turn_series, so a line does not change shape
+        when its run finishes -- it only gets longer."""
+        from benchmark.dashboard.compare import load_in_flight
+        from benchmark.metrics.episode import SERIES_FIELDS
+
+        run = self._started_run(tmp_path, "luna", 1, 2)
+        series = load_in_flight(run)[0].series
+        for name, _, _ in SERIES_FIELDS:
+            assert name in series, name
+        assert set(series) == {name for name, _, _ in SERIES_FIELDS} | {
+            "turn", "actions_proposed", "actions_rejected"
+        }

@@ -3,7 +3,7 @@
 This document is normative. An implementation that follows it will produce results
 comparable with any other implementation at the same `PROTOCOL_VERSION`.
 
-Current `PROTOCOL_VERSION`: **2**
+Current `PROTOCOL_VERSION`: **3**
 
 ## The loop
 
@@ -25,11 +25,11 @@ channel to the harness other than the response envelope.
 
 ## Observation
 
-A JSON object. Fields the agent can rely on at protocol version 2:
+A JSON object. Fields the agent can rely on at protocol version 3:
 
 | Field | Meaning |
 |---|---|
-| `protocol_version` | Always `"2"` at this version |
+| `protocol_version` | Always `"3"` at this version |
 | `turn`, `turns_remaining`, `date`, `days_per_turn` | Position in the episode |
 | `cash`, `loan`, `max_loan`, `company_value`, `net_worth` | Company finances |
 | `revenue_last_turn`, `costs_last_turn`, `profit_last_turn` | Last turn's flow |
@@ -37,7 +37,7 @@ A JSON object. Fields the agent can rely on at protocol version 2:
 | `goal` | The scenario's stated objective |
 | `vehicles` | Owned fleet: `vehicle_id`, `kind`, `engine_id`, `tile`, `orders`, `cargo`, speed, reliability, age, profit, `in_depot`, `stopped` |
 | `stations` | Owned stations: `station_id`, `name`, `tile`, `kinds` (a list — OpenTTD merges adjacent stops into one station), `kind` (the first), `waiting`, `ratings` |
-| `depots` | Owned depots: `depot_id`, `tile`, `kind`, `mode` |
+| `depots` | Owned depots: `tile`, `kind`, `mode`. A depot has no id — `tile` is how it is named, and what `PurchaseVehicle` takes as `depot_tile` |
 | `industries` | Sources and sinks: `industry_id`, `name`, `tile`, `accepts`, `produces` (a block per cargo: `last_month`, `transported`, `waiting`) |
 | `towns` | `town_id`, `name`, `tile`, `population`, `houses`, `rating` |
 | `competitors` | Rivals' **public** figures only |
@@ -203,7 +203,7 @@ Required fields are shown in bold. Every action is an exact JSON object; unknown
 
 | Action | Fields | Mutating | Description |
 |---|---|---|---|
-| `PurchaseVehicle` | `cargo`, `count`, **`depot_id`**, **`engine_id`**, `name`, `orders` | yes | Buy a vehicle from a depot and give it a route. The engine must be available in the current year and match the depot's mode. |
+| `PurchaseVehicle` | `cargo`, `count`, **`depot_tile`**, **`engine_id`**, `name`, `orders` | yes | Buy a vehicle from a depot and give it a route. The engine must be available in the current year and match the depot's mode. |
 | `SellVehicle` | **`vehicle_id`** | yes | Sell a vehicle for its depreciated value. It must be stopped in a depot. |
 | `ModifyOrders` | **`orders`**, **`vehicle_id`** | yes | Replace a vehicle's schedule wholesale. |
 | `SendVehicleToDepot` | **`vehicle_id`** | yes | Order a vehicle to the nearest depot for servicing, which restores reliability. |

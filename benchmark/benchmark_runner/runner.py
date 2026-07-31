@@ -42,7 +42,7 @@ from ..core.jsonio import read_json
 from ..env import create_environment
 from ..env.openttd.adapter import bridge_digest
 from ..metrics.aggregate import HEADLINE_METRIC, aggregate_run
-from ..metrics.episode import EpisodeData, TurnData
+from ..metrics.episode import EpisodeData, TurnData, turn_series
 from ..prompts import PromptBuilder, TurnFeedback
 from ..providers import create_provider
 from ..providers.base import Completion, Message, Provider, ProviderError, Usage
@@ -752,7 +752,7 @@ class BenchmarkRunner:
                     "turns": result.episode.turn_count,
                     "company_value": result.episode.final.company_value,
                     "metrics": result.metrics,
-                    "series": _turn_series(result.episode),
+                    "series": turn_series(result.episode),
                 }
                 for result in results
             ],
@@ -776,53 +776,6 @@ class BenchmarkRunner:
             self._provider.close()
 
 
-#: Per-turn series carried in the run summary, as
-#: ``name -> (snapshot, key)`` where snapshot is the ``TurnData`` attribute.
-#: Kept to what actually moves over an episode, because every entry is stored
-#: for every turn of every episode.
-_SERIES_FIELDS: tuple[tuple[str, str, str], ...] = (
-    ("cash", "financial", "cash"),
-    ("company_value", "financial", "company_value"),
-    ("net_worth", "financial", "net_worth"),
-    ("loan", "financial", "loan"),
-    ("revenue", "financial", "revenue"),
-    ("costs", "financial", "costs"),
-    ("profit", "financial", "profit"),
-    ("vehicles", "logistics", "vehicles"),
-    ("idle_vehicles", "logistics", "idle_vehicles"),
-    ("units_delivered", "logistics", "units_delivered"),
-    ("cargo_waiting", "logistics", "cargo_waiting"),
-    ("towns_served", "logistics", "towns_served"),
-    ("industries_connected", "logistics", "industries_connected"),
-    ("stations", "infrastructure", "stations"),
-    ("depots", "infrastructure", "depots"),
-    ("road_tiles", "infrastructure", "road_tiles"),
-    ("rail_tiles", "infrastructure", "rail_tiles"),
-)
-
-
-def _turn_series(episode: EpisodeData) -> dict[str, list[float]]:
-    """Per-turn values for the report's time-series charts.
-
-    Stored in the run summary rather than recomputed from the turn directories,
-    so a report can be re-rendered from the summary alone -- which is what makes
-    the summary the machine-readable artefact it claims to be.
-    """
-    series: dict[str, list[float]] = {name: [] for name, _, _ in _SERIES_FIELDS}
-    series["turn"] = []
-    series["actions_proposed"] = []
-    series["actions_rejected"] = []
-
-    for turn in episode.turns:
-        series["turn"].append(float(turn.turn))
-        for name, snapshot, key in _SERIES_FIELDS:
-            values = getattr(turn, snapshot, None) or {}
-            series[name].append(float(values.get(key, 0) or 0))
-        series["actions_proposed"].append(float(len(turn.actions)))
-        series["actions_rejected"].append(
-            float(sum(1 for record in turn.actions if not record.get("accepted")))
-        )
-    return series
 
 
 class _ScenarioView:

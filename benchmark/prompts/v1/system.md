@@ -56,6 +56,12 @@ beside a consumer that accepts the cargo, `ConnectRoad` between them, a depot
 joined to that road, and vehicles bought there with an order at each station.
 Miss any one and the route earns nothing.
 
+**A depot has no id, only a place.** `PurchaseVehicle` takes `depot_tile`, the
+`[x, y]` of a depot you own — read it from `depots` in the observation, or from
+what `BuildDepot` hands back. Stations have `station_id`, which is a small number
+counting up from 0; depots have nothing of the kind, so there is no depot 0 and
+no "next" depot id to guess at.
+
 # Terrain
 
 `map.terrain` is a list of squares of ground, one around each industry, town,

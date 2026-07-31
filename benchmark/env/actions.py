@@ -266,7 +266,13 @@ ACTIONS: dict[str, ActionSpec] = {
             "Buy a vehicle from a depot and give it a route. The engine must be "
             "available in the current year and match the depot's mode.",
             {
-                "depot_id": _ID,
+                # A tile, not an id. It used to be `depot_id`, an integer that was
+                # really OpenTTD's tile index -- so it looked like `station_id`,
+                # which is a small counter, and models guessed at it: across five
+                # runs, half of every refusal was "there is no depot with id 0",
+                # or an id one higher than a depot that did exist. A depot is a
+                # place, and every other action names a place as [x, y].
+                "depot_tile": TILE_SCHEMA,
                 # An OpenTTD engine id is an integer. It was a string when the ids
             # came from a simulator's catalogue, and the mismatch rejected every
             # purchase the agent ever attempted.
@@ -294,7 +300,7 @@ ACTIONS: dict[str, ActionSpec] = {
                     ),
                 },
             },
-            ("depot_id", "engine_id"),
+            ("depot_tile", "engine_id"),
         ),
         _spec(
             "SellVehicle",

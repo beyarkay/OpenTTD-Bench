@@ -96,10 +96,15 @@ class EpisodeLine:
     series: dict[str, list[float]]
     protocol_version: str
     agent_digest: str
+    #: True when the episode is still being played. Its line stops wherever the
+    #: run has got to, which is not the same thing as a company that stopped
+    #: growing there, so the page has to say which it is.
+    in_flight: bool = False
 
     @property
     def label(self) -> str:
-        return f"{self.model} · {self.scenario_id} · seed {self.seed}"
+        running = " (running)" if self.in_flight else ""
+        return f"{self.model} · {self.scenario_id} · seed {self.seed}{running}"
 
 
 def load_episodes(summary_path: Path) -> list[EpisodeLine]:
@@ -108,6 +113,11 @@ def load_episodes(summary_path: Path) -> list[EpisodeLine]:
     manifest = summary.get("manifest") or {}
     provider = manifest.get("provider") or {}
     agent = manifest.get("agent_config") or {}
+    # The manifest files a run's versions under `versions`; older summaries carry
+    # protocol_version at the top level. Reading only one of the two published
+    # every run as protocol "?", which suppressed the very warning this page
+    # exists to raise.
+    versions = manifest.get("versions") or {}
     lines: list[EpisodeLine] = []
     for episode in summary.get("episodes") or []:
         series = {
@@ -127,7 +137,11 @@ def load_episodes(summary_path: Path) -> list[EpisodeLine]:
                 turns=int(episode.get("turns") or 0),
                 company_value=float(episode.get("company_value") or 0),
                 series=series,
-                protocol_version=str(manifest.get("protocol_version") or "?"),
+                protocol_version=str(
+                    versions.get("protocol_version")
+                    or manifest.get("protocol_version")
+                    or "?"
+                ),
                 agent_digest=str(agent.get("digest") or ""),
             )
         )
@@ -144,6 +158,70 @@ def discover(results_dir: Path) -> list[Path]:
         path for path in results_dir.glob("*.json")
         if isinstance(read_json(path), dict) and "episodes" in read_json(path)
     )
+
+
+def discover_in_flight(results_dir: Path) -> list[Path]:
+    """Run directories that have started but not finished.
+
+    A run writes ``manifest.json`` when it starts and ``run_summary.json`` when it
+    finishes, so a directory with the first and not the second is a run in
+    progress -- and waiting an hour to see the first turn of it is no way to watch
+    an experiment.
+    """
+    return sorted(
+        path.parent
+        for path in results_dir.rglob("manifest.json")
+        if not (path.parent / "run_summary.json").exists()
+    )
+
+
+def load_in_flight(run_dir: Path) -> list[EpisodeLine]:
+    """Episodes of a running run, built from the turn artefacts it has so far.
+
+    The series are produced by :func:`benchmark.metrics.episode.turn_series`, the
+    same function the runner uses for a finished run, so a line does not change
+    shape when the run completes -- it only gets longer.
+    """
+    from ..metrics.episode import EpisodeData, TurnData, turn_series
+
+    manifest = read_json(run_dir / "manifest.json")
+    provider = manifest.get("provider") or {}
+    versions = manifest.get("versions") or {}
+    agent = manifest.get("agent_config") or {}
+
+    lines: list[EpisodeLine] = []
+    for episode_dir in sorted(run_dir.glob("episodes/*/seed-*")):
+        turns: list[TurnData] = []
+        for path in sorted((episode_dir / "turns").glob("turn-*/turn.json")):
+            try:
+                turns.append(TurnData.from_dict(read_json(path)))
+            except (KeyError, ValueError, TypeError):
+                # A turn caught mid-write. It will be there next time this runs.
+                break
+        if not turns:
+            continue
+        episode = EpisodeData(
+            scenario_id=episode_dir.parent.name,
+            scenario_family="",
+            seed=int(episode_dir.name.replace("seed-", "") or 0),
+            turns=tuple(turns),
+        )
+        lines.append(
+            EpisodeLine(
+                model=str(provider.get("model") or run_dir.name),
+                provider=str(provider.get("provider") or provider.get("name") or "?"),
+                run_id=str(manifest.get("run_id") or run_dir.name),
+                scenario_id=episode.scenario_id,
+                seed=episode.seed,
+                turns=len(turns),
+                company_value=float((turns[-1].financial or {}).get("company_value", 0) or 0),
+                series=turn_series(episode),
+                protocol_version=str(versions.get("protocol_version") or "?"),
+                agent_digest=str(agent.get("digest") or ""),
+                in_flight=True,
+            )
+        )
+    return lines
 
 
 def _colours(episodes: Sequence[EpisodeLine]) -> dict[str, str]:
@@ -320,7 +398,7 @@ def _runs_table(episodes: Sequence[EpisodeLine]) -> str:
             f"<td>{_escape(episode.provider)}</td>"
             f"<td>{_escape(episode.scenario_id)}</td>"
             f"<td>{episode.seed}</td>"
-            f"<td>{episode.turns}</td>"
+            f"<td>{episode.turns}{' <em>so far</em>' if episode.in_flight else ''}</td>"
             f"<td>{_escape(_money(episode.company_value))}</td>"
             f"<td><code>{_escape(episode.protocol_version)}</code></td>"
             f"<td><code>{_escape(episode.agent_digest[:8] or '—')}</code></td>"
@@ -369,12 +447,21 @@ def render_comparison(episodes: Sequence[EpisodeLine]) -> str:
         _panel(key, title, money, episodes, colours) for key, title, money in PANELS
     )
     models = len(colours)
+    running = sum(1 for episode in episodes if episode.in_flight)
+    still_running = (
+        '<p class="warning"><strong>'
+        f"{running} of these episode(s) are still being played.</strong> Their lines "
+        "stop where the run has got to, which is not the same as a company that "
+        "stopped growing there — do not read the right-hand end of a running line "
+        "as a result.</p>"
+    ) if running else ""
     body = (
         "<h1>Run comparison</h1>"
         f'<p class="muted">{len(episodes)} episode(s) across {models} model(s). '
         "One line per episode; episodes of the same model share a colour and are "
         "told apart by line style. Drag on any plot to zoom, double-click to "
         "reset.</p>"
+        + still_running
         + _comparability(episodes)
         + _legend(episodes, colours)
         + f'<div class="panels">{panels}</div>'
@@ -426,15 +513,30 @@ def _document(body: str) -> str:
     )
 
 
-def build_comparison(
-    results_dir: str | Path, *, output: str | Path | None = None
-) -> Path:
-    """Read every run under ``results_dir`` and write one comparison page."""
-    root = Path(results_dir)
+def collect(directories: Iterable[str | Path]) -> list[EpisodeLine]:
+    """Every episode under the given directories, finished or still playing."""
     episodes: list[EpisodeLine] = []
-    for path in discover(root):
-        episodes.extend(load_episodes(path))
-    destination = Path(output) if output else root / "compare.html"
+    for directory in directories:
+        root = Path(directory)
+        for path in discover(root):
+            episodes.extend(load_episodes(path))
+        for run_dir in discover_in_flight(root):
+            episodes.extend(load_in_flight(run_dir))
+    return episodes
+
+
+def build_comparison(
+    *results_dirs: str | Path, output: str | Path | None = None
+) -> Path:
+    """Read every run under the given directories and write one comparison page.
+
+    Several directories rather than one because the runs you want side by side are
+    not always filed together -- an archive of finished runs and a scratch
+    directory holding the ones still playing, for instance.
+    """
+    roots = [Path(directory) for directory in results_dirs] or [Path(".")]
+    episodes = collect(roots)
+    destination = Path(output) if output else roots[0] / "compare.html"
     destination.parent.mkdir(parents=True, exist_ok=True)
     destination.write_text(render_comparison(episodes), encoding="utf-8")
     return destination

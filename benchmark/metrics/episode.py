@@ -252,3 +252,54 @@ def safe_div(numerator: float, denominator: float, default: float = 0.0) -> floa
 def deltas(values: list[float]) -> list[float]:
     """Turn-over-turn differences."""
     return [second - first for first, second in zip(values, values[1:])]
+
+
+#: Per-turn series carried in the run summary and drawn by the reports, as
+#: ``name -> (snapshot, key)`` where snapshot is the :class:`TurnData` attribute.
+#: Kept to what actually moves over an episode, because every entry is stored for
+#: every turn of every episode.
+SERIES_FIELDS: tuple[tuple[str, str, str], ...] = (
+    ("cash", "financial", "cash"),
+    ("company_value", "financial", "company_value"),
+    ("net_worth", "financial", "net_worth"),
+    ("loan", "financial", "loan"),
+    ("revenue", "financial", "revenue"),
+    ("costs", "financial", "costs"),
+    ("profit", "financial", "profit"),
+    ("vehicles", "logistics", "vehicles"),
+    ("idle_vehicles", "logistics", "idle_vehicles"),
+    ("units_delivered", "logistics", "units_delivered"),
+    ("cargo_waiting", "logistics", "cargo_waiting"),
+    ("towns_served", "logistics", "towns_served"),
+    ("industries_connected", "logistics", "industries_connected"),
+    ("stations", "infrastructure", "stations"),
+    ("depots", "infrastructure", "depots"),
+    ("road_tiles", "infrastructure", "road_tiles"),
+    ("rail_tiles", "infrastructure", "rail_tiles"),
+)
+
+
+def turn_series(episode: "EpisodeData") -> dict[str, list[float]]:
+    """Per-turn values for the reports' time-series charts.
+
+    Lives here rather than in the runner because two things need it: the runner,
+    which stores it in the run summary so a report can be re-rendered from the
+    summary alone, and the comparison page, which builds it from turn artefacts
+    for a run that has not finished and so has no summary yet. A second copy of
+    this would be two definitions of what the charts mean.
+    """
+    series: dict[str, list[float]] = {name: [] for name, _, _ in SERIES_FIELDS}
+    series["turn"] = []
+    series["actions_proposed"] = []
+    series["actions_rejected"] = []
+
+    for turn in episode.turns:
+        series["turn"].append(float(turn.turn))
+        for name, snapshot, key in SERIES_FIELDS:
+            values = getattr(turn, snapshot, None) or {}
+            series[name].append(float(values.get(key, 0) or 0))
+        series["actions_proposed"].append(float(len(turn.actions)))
+        series["actions_rejected"].append(
+            float(sum(1 for record in turn.actions if not record.get("accepted")))
+        )
+    return series

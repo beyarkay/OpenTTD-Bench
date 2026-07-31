@@ -63,7 +63,12 @@ def build_parser() -> argparse.ArgumentParser:
     compare = subparsers.add_parser(
         "compare", help="build one page comparing every run, a line per episode"
     )
-    compare.add_argument("results_dir", help="directory containing runs or run summaries")
+    compare.add_argument(
+        "results_dir",
+        nargs="+",
+        help="one or more directories containing runs or run summaries; runs still "
+        "in progress are included and labelled",
+    )
     compare.add_argument("--output", help="where to write compare.html")
 
     # -- replay ------------------------------------------------------------
@@ -215,15 +220,16 @@ def _cmd_dashboard(args: argparse.Namespace) -> int:
 
 
 def _cmd_compare(args: argparse.Namespace) -> int:
-    from ..dashboard.compare import EpisodeLine, build_comparison, discover, load_episodes
+    from ..dashboard.compare import build_comparison, collect
 
-    destination = build_comparison(args.results_dir, output=args.output)
-    episodes: list[EpisodeLine] = []
-    for path in discover(Path(args.results_dir)):
-        episodes.extend(load_episodes(path))
+    destination = build_comparison(*args.results_dir, output=args.output)
+    episodes = collect(args.results_dir)
     models = {episode.model for episode in episodes}
+    running = sum(1 for episode in episodes if episode.in_flight)
     print(f"wrote {destination}")
     print(f"{len(episodes)} episode(s) across {len(models)} model(s)")
+    if running:
+        print(f"{running} still being played; their lines end where the run has got to")
     protocols = {episode.protocol_version for episode in episodes}
     if len(protocols) > 1:
         print(
