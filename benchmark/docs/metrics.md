@@ -1,6 +1,6 @@
 # Metrics reference
 
-143 metrics in twelve categories. This file explains the design; the authoritative
+142 metrics in twelve categories. This file explains the design; the authoritative
 per-metric list is `python -m benchmark list metrics` (also embedded in every run's
 `manifest.json`, so a run is self-describing).
 

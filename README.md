@@ -34,7 +34,7 @@ scenario set at scale, so its numbers are not yet a cross-model ranking, and
 |---|---|
 | Actions | 20 explicit verbs across infrastructure, fleet, finance and admin |
 | Scenarios | 22, spanning startup, recovery, expansion, competition, adverse events, terrain and network stress |
-| Metrics | 143 across twelve categories; the 8 subjective ones are quarantined and reported separately |
+| Metrics | 142 across twelve categories; the 8 subjective ones are quarantined and reported separately |
 | Providers | Anthropic, OpenAI, OpenRouter, Codex CLI, any OpenAI-compatible local server, plus scripted mock and heuristic baselines |
 | Horizon | 48-96 turns per episode; a turn is one simulated month, so four to eight years of consequences |
 

@@ -217,6 +217,20 @@ class TestDocumentation:
         missing = [name for name in metric_names() if name not in text]
         assert missing == [], f"undocumented metrics: {missing[:10]}"
 
+    def test_the_prose_metric_count_matches_the_registry(self):
+        """The generated tables regenerate themselves; the sentences around them
+        do not, and three of them went on claiming 143 after the registry became
+        142. A number in prose that nothing checks is a number that goes stale.
+        """
+        import re
+
+        count = len(metric_names())
+        for name in ("README.md", "benchmark/docs/metrics.md", "benchmark/docs/scoring.md"):
+            text = (REPO / name).read_text(encoding="utf-8")
+            claimed = {int(value) for value in re.findall(r"(\d{2,4}) metrics", text)}
+            wrong = sorted(claimed - {count})
+            assert wrong == [], f"{name} claims {wrong} metrics; there are {count}"
+
     def test_the_generated_reference_tables_are_up_to_date(self):
         """The tables are generated, so a forgotten regeneration must fail here."""
         import subprocess

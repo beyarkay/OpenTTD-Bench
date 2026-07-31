@@ -5,7 +5,7 @@
 1. **The headline is OpenTTD's own number.** A run is judged on
    `financial.company_value` — what the game says the company is worth at the end
    of the episode. Nothing about it is this benchmark's opinion.
-2. **Objective metrics are the explanation.** 143 metrics across twelve categories
+2. **Objective metrics are the explanation.** 142 metrics across twelve categories
    are computed and published independently. Any specific claim about a model
    should cite the metric that supports it.
 3. **Subjective metrics are quarantined.** Eight heuristics are computed and
