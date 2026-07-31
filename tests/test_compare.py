@@ -248,6 +248,99 @@ class TestReadingRunsFromDisk:
         assert "luna" in text and "terra" in text
 
 
+#: The smallest thing a browser will accept as a PNG, so a test can stand in for
+#: a captured map without carrying one around.
+TINY_PNG = bytes.fromhex(
+    "89504e470d0a1a0a0000000d49484452000000010000000108060000001f15c4"
+    "890000000a49444154789c6360000002000100ffff03000006000557bfabd400"
+    "00000049454e44ae426082"
+)
+
+
+class TestWatchingTheBuildout:
+    """OpenTTD draws these itself: `screenshot minimap`, one pixel per tile.
+
+    The viewport forms -- `screenshot`, `normal`, `giant`, `world` -- return
+    quietly having drawn nothing on a dedicated server, which has no window. The
+    minimap renders from the map rather than from the screen, so it is the only
+    one that works headless, and it is the one that shows a network appearing.
+    """
+
+    @staticmethod
+    def _episode_with_frames(root, model, turns, seed=1):
+        directory = root / f"{model}-turns"
+        directory.mkdir(parents=True, exist_ok=True)
+        for turn in range(1, turns + 1):
+            frame = directory / f"turn-{turn:04d}"
+            frame.mkdir(exist_ok=True)
+            (frame / "map.png").write_bytes(TINY_PNG)
+        return EpisodeLine(
+            model=model, provider="codex", run_id="r", scenario_id="default",
+            seed=seed, turns=turns, company_value=1.0,
+            series={"turn": list(range(1, turns + 1)),
+                    "company_value": [1.0] * turns},
+            protocol_version="3", agent_digest="a", turns_dir=directory,
+        )
+
+    def test_frames_are_found_in_turn_order(self, tmp_path):
+        episode = self._episode_with_frames(tmp_path, "luna", 12)
+        frames = episode.frames()
+        assert len(frames) == 12
+        assert [f.parent.name for f in frames][:3] == ["turn-0001", "turn-0002", "turn-0003"]
+
+    def test_an_empty_frame_is_skipped_rather_than_shown_blank(self, tmp_path):
+        """A capture interrupted mid-write leaves a zero-byte file, and a broken
+        image in the middle of a replay reads as a map that went black."""
+        episode = self._episode_with_frames(tmp_path, "luna", 3)
+        (episode.turns_dir / "turn-0002" / "map.png").write_bytes(b"")
+        assert len(episode.frames()) == 2
+
+    def test_a_run_that_kept_no_pictures_simply_has_no_replay(self, tmp_path):
+        episode = EpisodeLine(
+            model="luna", provider="codex", run_id="r", scenario_id="default",
+            seed=1, turns=2, company_value=1.0,
+            series={"turn": [1, 2], "company_value": [1.0, 2.0]},
+            protocol_version="3", agent_digest="a", turns_dir=None,
+        )
+        assert episode.frames() == []
+        assert "Buildout" not in render_comparison([episode])
+
+    def test_one_slider_drives_every_episode(self, tmp_path):
+        """The question is what two models had built by the same month. Separate
+        players, each at its own turn, would answer a question nobody asked."""
+        html = render_comparison([
+            self._episode_with_frames(tmp_path, "luna", 4),
+            self._episode_with_frames(tmp_path, "terra", 4),
+        ])
+        assert html.count('id="replay-turn"') == 1
+        assert html.count('id="replay-play"') == 1
+        # The script also mentions the attribute, so match only the real ones.
+        assert len(re.findall(r'data-reel="\d+"', html)) == 2
+
+    def test_the_slider_spans_the_longest_episode(self, tmp_path):
+        """A short episode holds its last frame; the slider must still reach the
+        end of the long one or the rest of that run is unreachable."""
+        html = render_comparison([
+            self._episode_with_frames(tmp_path, "luna", 3),
+            self._episode_with_frames(tmp_path, "terra", 9),
+        ])
+        assert 'max="8"' in html
+
+    def test_a_long_episode_is_sampled_rather_than_inlined_whole(self, tmp_path):
+        """Frames are embedded so the page opens from disk with no network, so
+        the number of them has to be bounded by something."""
+        from benchmark.dashboard.compare import MAX_REPLAY_FRAMES
+
+        episode = self._episode_with_frames(tmp_path, "luna", MAX_REPLAY_FRAMES + 40)
+        html = render_comparison([episode])
+        assert html.count("data:image/png;base64,") == MAX_REPLAY_FRAMES
+
+    def test_the_pictures_are_embedded_not_linked(self, tmp_path):
+        html = render_comparison([self._episode_with_frames(tmp_path, "luna", 2)])
+        assert "data:image/png;base64," in html
+        assert 'src="' not in html.split("Buildout")[1][:4000]
+
+
 class TestRunsStillBeingPlayed:
     """A run writes manifest.json when it starts and run_summary.json when it
     finishes. Reading only the second means waiting an hour to see the first turn

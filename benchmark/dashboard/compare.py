@@ -24,6 +24,7 @@ Two things are deliberately loud rather than buried in a footnote:
 from __future__ import annotations
 
 import html
+import json
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Iterable, Sequence
@@ -146,6 +147,16 @@ class EpisodeLine:
     #: run has got to, which is not the same thing as a company that stopped
     #: growing there, so the page has to say which it is.
     in_flight: bool = False
+    #: Where the per-turn map pictures live, when the run kept any.
+    turns_dir: Path | None = None
+
+    def frames(self) -> list[Path]:
+        """The map picture from each turn, in order."""
+        if self.turns_dir is None or not self.turns_dir.is_dir():
+            return []
+        return sorted(
+            path for path in self.turns_dir.glob("turn-*/map.png") if path.stat().st_size
+        )
 
     @property
     def label(self) -> str:
@@ -189,6 +200,15 @@ def load_episodes(summary_path: Path) -> list[EpisodeLine]:
                     or "?"
                 ),
                 agent_digest=str(agent.get("digest") or ""),
+                # A summary copied out on its own has no turn directories beside
+                # it, and then there are simply no frames to show.
+                turns_dir=(
+                    summary_path.parent
+                    / "episodes"
+                    / str(episode.get("scenario_id") or "")
+                    / f"seed-{int(episode.get('seed') or 0)}"
+                    / "turns"
+                ),
             )
         )
     return lines
@@ -265,6 +285,7 @@ def load_in_flight(run_dir: Path) -> list[EpisodeLine]:
                 protocol_version=str(versions.get("protocol_version") or "?"),
                 agent_digest=str(agent.get("digest") or ""),
                 in_flight=True,
+                turns_dir=episode_dir / "turns",
             )
         )
     return lines
@@ -490,6 +511,125 @@ def _comparability(episodes: Sequence[EpisodeLine]) -> str:
     return "".join(notes)
 
 
+#: Most frames any one episode contributes to the replay. Above this they are
+#: sampled evenly: the pictures are inlined so the page opens from disk, and a
+#: hundred-turn episode at 4.5kB a frame is half a megabyte of one company.
+MAX_REPLAY_FRAMES = 60
+
+
+def _replay(episodes: Sequence[EpisodeLine]) -> str:
+    """The map of every episode at the same turn, side by side, playable.
+
+    OpenTTD draws these itself -- ``screenshot minimap``, one pixel per tile --
+    so this is the game's own picture of the world rather than the harness's
+    impression of it.
+
+    One slider drives every episode at once, because the question is what two
+    models had built by the same month. Separate players, each at its own turn,
+    would answer a question nobody asked.
+    """
+    import base64
+
+    reels: list[dict[str, Any]] = []
+    for episode in sorted(episodes, key=lambda e: (e.model, e.scenario_id, e.seed)):
+        frames = episode.frames()
+        if not frames:
+            continue
+        if len(frames) > MAX_REPLAY_FRAMES:
+            step = len(frames) / MAX_REPLAY_FRAMES
+            frames = [frames[int(index * step)] for index in range(MAX_REPLAY_FRAMES)]
+        reels.append({
+            "label": episode.label,
+            "turns": [int(path.parent.name.split("-")[-1]) for path in frames],
+            "images": [
+                "data:image/png;base64,"
+                + base64.b64encode(path.read_bytes()).decode("ascii")
+                for path in frames
+            ],
+        })
+    if not reels:
+        return ""
+
+    longest = max(len(reel["images"]) for reel in reels)
+    cards = "".join(
+        '<figure class="reel">'
+        f'<img alt="map for {_escape(reel["label"])}" data-reel="{index}">'
+        f'<figcaption>{_escape(reel["label"])}'
+        '<span class="reel-turn muted small"></span></figcaption>'
+        "</figure>"
+        for index, reel in enumerate(reels)
+    )
+    payload = json.dumps(reels, separators=(",", ":"))
+    return (
+        "<h2>Buildout</h2>"
+        '<p class="muted">Every episode\'s map at the same turn, as OpenTTD draws '
+        "it: one pixel per tile, water blue, towns and industries picked out. Watch "
+        "the network appear. Episodes that ended earlier hold on their last frame."
+        "</p>"
+        '<div class="replay-controls">'
+        '<button type="button" id="replay-play" aria-pressed="false">▶ Play</button>'
+        f'<input type="range" id="replay-turn" min="0" max="{longest - 1}" value="0" '
+        'aria-label="turn">'
+        '<span id="replay-label" class="muted small"></span>'
+        "</div>"
+        f'<div class="reels">{cards}</div>'
+        f"<script>window.benchReels={payload};</script>"
+        + _replay_script()
+    )
+
+
+def _replay_script() -> str:
+    return """<script>
+(function () {
+  var reels = window.benchReels || [];
+  if (!reels.length) return;
+  var slider = document.getElementById('replay-turn');
+  var play = document.getElementById('replay-play');
+  var label = document.getElementById('replay-label');
+  var timer = null;
+
+  function show(index) {
+    reels.forEach(function (reel, position) {
+      var image = document.querySelector('img[data-reel="' + position + '"]');
+      if (!image) return;
+      // An episode that ended earlier holds its last frame rather than
+      // disappearing, so the grid does not reflow as runs of different
+      // lengths play out.
+      var at = Math.min(index, reel.images.length - 1);
+      image.src = reel.images[at];
+      var caption = image.parentNode.querySelector('.reel-turn');
+      if (caption) {
+        caption.textContent = ' — turn ' + reel.turns[at] +
+          (index > reel.images.length - 1 ? ' (ended)' : '');
+      }
+    });
+    label.textContent = 'frame ' + (index + 1) + ' of ' + (Number(slider.max) + 1);
+  }
+
+  function stop() {
+    if (timer) { clearInterval(timer); timer = null; }
+    play.textContent = '▶ Play';
+    play.setAttribute('aria-pressed', 'false');
+  }
+
+  slider.addEventListener('input', function () { stop(); show(Number(slider.value)); });
+  play.addEventListener('click', function () {
+    if (timer) { stop(); return; }
+    if (Number(slider.value) >= Number(slider.max)) slider.value = 0;
+    play.textContent = '❚❚ Pause';
+    play.setAttribute('aria-pressed', 'true');
+    timer = setInterval(function () {
+      var next = Number(slider.value) + 1;
+      if (next > Number(slider.max)) { stop(); return; }
+      slider.value = next;
+      show(next);
+    }, 450);
+  });
+  show(0);
+})();
+</script>"""
+
+
 def render_comparison(episodes: Sequence[EpisodeLine]) -> str:
     """The whole comparison page, as one self-contained HTML document."""
     if not episodes:
@@ -520,6 +660,7 @@ def render_comparison(episodes: Sequence[EpisodeLine]) -> str:
         + _comparability(episodes)
         + _legend(episodes, colours)
         + f'<div class="panels">{panels}</div>'
+        + _replay(episodes)
         + "<h2>Runs</h2>"
         + _runs_table(episodes)
     )
@@ -541,6 +682,13 @@ def _document(body: str) -> str:
         ".want-up{color:#2e8b6f}"
         ".want-down{color:#c2483f}"
         ".want-flat{color:var(--text-muted,#6b6560);opacity:.6}"
+        ".reels{display:grid;grid-template-columns:repeat(auto-fit,minmax(220px,1fr));gap:.8rem;margin:.5rem 0}"
+        ".reel{margin:0}"
+        ".reel img{width:100%;image-rendering:pixelated;border:1px solid var(--rule);border-radius:4px;background:var(--surface,#fff);aspect-ratio:1}"
+        ".reel figcaption{font-size:.78rem;margin-top:.25rem}"
+        ".replay-controls{display:flex;align-items:center;gap:.75rem;margin:.5rem 0}"
+        ".replay-controls input[type=range]{flex:1;max-width:32rem}"
+        ".replay-controls button{font:inherit;padding:.25rem .7rem;border-radius:5px;border:1px solid var(--rule);background:none;color:inherit;cursor:pointer}"
         ".legend{list-style:none;padding:0;display:flex;flex-wrap:wrap;"
         "gap:.5rem 1.5rem;margin:1rem 0}"
         ".legend-group{display:flex;flex-direction:column;gap:.15rem}"

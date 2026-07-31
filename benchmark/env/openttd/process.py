@@ -418,6 +418,31 @@ class OpenTTDServer:
             time.sleep(0.2)
         return None
 
+    def find_screenshot(self, *, since: float, timeout: float = 20.0) -> Path | None:
+        """Locate the picture ``screenshot minimap`` wrote, once it is complete.
+
+        Same two traps as a savegame, for the same reasons: OpenTTD chooses the
+        directory, and the console command answers before the bytes are on disk.
+        ``since`` is a modification time to look past, because the name repeats
+        and a stale file from last turn looks exactly like this turn's.
+        """
+        deadline = time.monotonic() + timeout
+        previous = -1
+        while time.monotonic() < deadline:
+            fresh = [
+                path
+                for path in self.work_dir.rglob("*.png")
+                if path.stat().st_mtime > since
+            ]
+            if fresh:
+                newest = max(fresh, key=lambda path: path.stat().st_mtime)
+                size = newest.stat().st_size
+                if size > 0 and size == previous:
+                    return newest
+                previous = size
+            time.sleep(0.2)
+        return None
+
     def stop(self, *, timeout: float = 15.0) -> None:
         """Terminate the server, escalating to SIGKILL if it will not exit."""
         if self._process is None:

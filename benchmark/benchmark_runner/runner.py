@@ -468,6 +468,13 @@ class BenchmarkRunner:
             metrics=turn_metrics,
             turn_record=turn.to_dict(),
         )
+        # A picture of the map as it stands, so a buildout can be watched rather
+        # than only read off a chart. Best effort by design: the environment
+        # returns None when it cannot draw one, and a turn without a frame is a
+        # gap in a replay rather than a failed episode.
+        capture = getattr(environment, "capture_map", None)
+        if capture is not None:
+            capture(paths.turn_dir(turn_number) / "map.png")
         self.artifacts.append_replay(
             paths,
             {

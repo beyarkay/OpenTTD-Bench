@@ -426,6 +426,35 @@ class OpenTTDEnvironment:
         shutil.move(str(written), target)
         return target
 
+    def capture_map(self, destination: "Path | str") -> "Path | None":
+        """Save a picture of the whole map, as OpenTTD itself draws it.
+
+        ``screenshot minimap`` is the only form that works here, and it is worth
+        knowing why: the benchmark runs the dedicated server, which has no window
+        and no viewport, so ``screenshot``, ``normal``, ``giant`` and ``world``
+        all return quietly having drawn nothing. The minimap is rendered from the
+        map rather than from the screen, so it does not need one. Measured against
+        14.1: a 256x256 map comes back as a 256x256 PNG of about 4.5kB, one pixel
+        per tile, and the server keeps answering afterwards.
+
+        Returns ``None`` rather than raising if no picture appears. A missing
+        frame costs a gap in a replay; it must never cost an episode.
+        """
+        if self._client is None or self._server is None:
+            return None
+        target = Path(destination)
+        started = time.time()
+        try:
+            self._client.rcon("screenshot minimap", timeout=30.0)
+            written = self._server.find_screenshot(since=started)
+        except Exception:  # noqa: BLE001 - a picture is never worth an episode
+            return None
+        if written is None:
+            return None
+        target.parent.mkdir(parents=True, exist_ok=True)
+        shutil.move(str(written), str(target))
+        return target
+
     def checkpoint_state(self) -> dict[str, Any]:
         """The harness-side state that a savegame does not carry.
 
