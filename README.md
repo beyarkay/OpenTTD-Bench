@@ -34,7 +34,7 @@ scenario set at scale, so its numbers are not yet a cross-model ranking, and
 |---|---|
 | Actions | 20 explicit verbs across infrastructure, fleet, finance and admin |
 | Scenarios | 22, spanning startup, recovery, expansion, competition, adverse events, terrain and network stress |
-| Metrics | 142 across twelve categories; the 8 subjective ones are quarantined and reported separately |
+| Metrics | 140 across twelve categories; the 7 subjective ones are quarantined and reported separately |
 | Providers | Anthropic, OpenAI, OpenRouter, Codex CLI, any OpenAI-compatible local server, plus scripted mock and heuristic baselines |
 | Horizon | 48-96 turns per episode; a turn is one simulated month, so four to eight years of consequences |
 
@@ -108,9 +108,9 @@ Three editorial rules are enforced by the tooling, not left to the reader:
 - **No invented score.** The headline is `financial.company_value` — what OpenTTD
   says the company is worth. There was a weighted composite over sixteen
   normalised metrics; it was removed, because every weight and anchor in it was a
-  judgement this benchmark had no standing to make. The other 142 metrics are
+  judgement this benchmark had no standing to make. The other 140 metrics are
   published as description, not score.
-- **No subjective metric next to an objective one.** The eight heuristic
+- **No subjective metric next to an objective one.** The seven heuristic
   "human-like" metrics are computed, published, and kept in their own section.
 
 Scoring methodology: [scoring.md](benchmark/docs/scoring.md). Version policy:

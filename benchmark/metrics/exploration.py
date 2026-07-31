@@ -56,14 +56,16 @@ def transport_mode_breadth(episode: EpisodeData) -> float:
     "exploration.technology_adoption_speed",
     unit="ratio",
     description=(
-        "1.0 minus how far down the catalogue of currently buildable engines the "
-        "fleet sits, averaged over the fleet. 1.0 means every vehicle is the newest "
-        "of its mode on sale; 0.0 means the oldest still available."
+        "How current the fleet is, from OpenTTD's own engine design dates: the mean "
+        "gap in years between a vehicle's engine and the newest engine on sale, "
+        "normalised over twenty years. 1.0 means a state-of-the-art fleet."
     ),
 )
 def technology_adoption_speed(episode: EpisodeData) -> float:
-    gap = float(episode.final.infrastructure.get("technology_gap", 0.0))
-    return max(0.0, 1.0 - min(1.0, gap))
+    # Twenty years because that is roughly the span over which OpenTTD's default
+    # engine list turns over; a fleet older than that is simply old.
+    gap_years = float(episode.final.infrastructure.get("technology_gap", 0.0))
+    return max(0.0, 1.0 - min(1.0, gap_years / 20.0))
 
 
 @metric(

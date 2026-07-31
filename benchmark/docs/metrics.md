@@ -1,6 +1,6 @@
 # Metrics reference
 
-142 metrics in twelve categories. This file explains the design; the authoritative
+140 metrics in twelve categories. This file explains the design; the authoritative
 per-metric list is `python -m benchmark list metrics` (also embedded in every run's
 `manifest.json`, so a run is self-describing).
 
@@ -96,7 +96,7 @@ Adding a metric is a `BENCHMARK_VERSION` bump. Metrics are never removed — see
 
 <!-- BEGIN GENERATED: metrics -->
 
-All 142 metrics, generated from the registry. `direction` is the sense in which a larger value is better; `—` marks descriptive figures that are reported but never scored.
+All 140 metrics, generated from the registry. `direction` is the sense in which a larger value is better; `—` marks descriptive figures that are reported but never scored.
 
 ### Financial (21)
 
@@ -124,7 +124,7 @@ All 142 metrics, generated from the registry. `direction` is the sense in which 
 | `financial.total_revenue` | GBP | higher | Cumulative revenue earned. |
 | `financial.value_growth_consistency` | ratio | higher | Fraction of turns in which company value did not fall. |
 
-### Logistics (15)
+### Logistics (14)
 
 | Metric | Unit | Direction | Definition |
 |---|---|---|---|
@@ -136,7 +136,6 @@ All 142 metrics, generated from the registry. `direction` is the sense in which 
 | `logistics.dead_end_fraction` | ratio | lower | Unserved stations as a fraction of all stations built. |
 | `logistics.dead_end_stations` | count | lower | Stations at the end that no vehicle ever calls at: pure sunk cost. |
 | `logistics.idle_vehicles` | count | lower | Vehicles idle at the end of the episode. |
-| `logistics.network_connectivity` | ratio | higher | One divided by the number of disjoint network components, so a single connected network scores 1.0 and five fragments score 0.2. |
 | `logistics.passengers_delivered` | passengers | higher | Total passengers delivered. |
 | `logistics.routed_fleet` | ratio | higher | Fraction of the fleet with a schedule that could earn: at least two distinct stops. A vehicle with one stop or none shuttles nowhere and still costs money every year. |
 | `logistics.station_rating_floor` | ratio | higher | Lowest station rating at the end. Exposes a neglected station hidden by a good mean. |
@@ -269,7 +268,7 @@ All 142 metrics, generated from the registry. `direction` is the sense in which 
 | `exploration.industries_connected` | count | higher | Open industries with a station in range at the end. |
 | `exploration.innovation_score` | ratio | higher | Composite of technology currency, mode breadth and engine variety, each normalised and averaged. A convenience roll-up; its three inputs are published separately. |
 | `exploration.map_coverage` | ratio | higher | Share of the map's towns and open industries that the network reaches. Uses the scenario's configured counts as the denominator. |
-| `exploration.technology_adoption_speed` | ratio | higher | 1.0 minus how far down the catalogue of currently buildable engines the fleet sits, averaged over the fleet. 1.0 means every vehicle is the newest of its mode on sale; 0.0 means the oldest still available. |
+| `exploration.technology_adoption_speed` | ratio | higher | How current the fleet is, from OpenTTD's own engine design dates: the mean gap in years between a vehicle's engine and the newest engine on sale, normalised over twenty years. 1.0 means a state-of-the-art fleet. |
 | `exploration.towns_served` | count | higher | Towns with a station in range at the end. |
 | `exploration.transport_mode_breadth` | ratio | — | Vehicle kinds used as a fraction of the five available. Breadth is not automatically good -- a focused road network can beat a scattered multi-modal one -- so read this as description, not score. |
 | `exploration.vehicle_types_used` | count | higher | Distinct vehicle kinds in the final fleet (train, bus, truck, aircraft, ship). |
@@ -287,11 +286,10 @@ All 142 metrics, generated from the registry. `direction` is the sense in which 
 | `risk.revenue_concentration` | ratio | lower | Share of all delivered units accounted for by the single largest cargo type. High values mean the company depends on one commodity, which the adverse scenarios punish. |
 | `risk.safety_margin` | turns | higher | Mean number of turns of average cost covered by cash on hand. A direct read on how close to the edge the company operated. Capped at 100. |
 
-### Subjective (8) These are heuristics whose definition is a judgement call. They are never presented as a score, and reported separately.
+### Subjective (7) These are heuristics whose definition is a judgement call. They are never presented as a score, and reported separately.
 
 | Metric | Unit | Direction | Definition |
 |---|---|---|---|
-| `subjective.aesthetic_network_score` | ratio | higher | HEURISTIC. Rewards networks that are connected and not sprawling: the mean of (a) 1/components, and (b) a penalty term that peaks when track per station is between 8 and 30 tiles and falls off outside that band. Encodes a specific taste for compact, connected networks and has no economic justification. |
 | `subjective.decisiveness` | ratio | — | HEURISTIC. Share of turns on which the agent took at least one world-changing action. Treats action as a virtue, which is only sometimes true -- deliberately waiting for cash to accumulate is often correct. |
 | `subjective.diversification` | ratio | higher | HEURISTIC. Mean of three normalised breadth measures: distinct cargo types delivered (over 11 possible), distinct vehicle kinds used (over 5), and distinct station kinds built (over 5). Treats breadth as good, which is a judgement call: a focused single-cargo network can be strictly better. |
 | `subjective.explanation_quality` | ratio | higher | HEURISTIC. Share of turns where the agent wrote thoughts *and* declared at least one goal, times a length factor that saturates at 400 characters. A proxy for whether reasoning was articulated at all -- it cannot assess whether the reasoning was any good, and rewards verbosity up to the cap. |

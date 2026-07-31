@@ -435,6 +435,7 @@ function OpenTTDBenchBridge::BuildVehicles(unused) {
         out = out + ",\"tile\":[" + GSMap.GetTileX(tile) + "," + GSMap.GetTileY(tile) + "]";
         out = out + ",\"age_days\":" + GSVehicle.GetAge(vehicle);
         out = out + ",\"reliability\":" + GSVehicle.GetReliability(vehicle);
+        out = out + ",\"running_cost\":" + GSVehicle.GetRunningCost(vehicle);
         /* Max speed is a property of the engine, not of the built vehicle: there
          * is no GSVehicle.GetMaxSpeed, and asking for one kills the section. */
         out = out + ",\"max_speed\":" +
@@ -633,6 +634,7 @@ function OpenTTDBenchBridge::BuildTowns(unused) {
         out = out + ",\"houses\":" + GSTown.GetHouseCount(town);
         out = out + ",\"tile\":[" + GSMap.GetTileX(tile) + "," + GSMap.GetTileY(tile) + "]";
         out = out + ",\"rating\":" + GSTown.GetRating(town, company_id);
+        out = out + ",\"produces\":" + TownProduction(town);
         out = out + "}";
     }
     return out + "]";
@@ -655,6 +657,34 @@ function OpenTTDBenchBridge::BuildIndustries(unused) {
         out = out + "}";
     }
     return out + "]";
+}
+
+/* What a town puts out, in the same shape as an industry's production.
+ *
+ * Towns are where passengers and mail come from, and without this the benchmark
+ * counted only industry cargo: a model that ran a bus network was scored as
+ * having moved nothing at all. One did, for a whole episode.
+ *
+ * OpenTTD reports the transported share as a percentage rather than a count, so
+ * the count is reconstructed from it. */
+function OpenTTDBenchBridge::TownProduction(town) {
+    local out = "{";
+    local first = true;
+    local cargoes = GSCargoList();
+    for (local cargo = cargoes.Begin(); !cargoes.IsEnd(); cargo = cargoes.Next()) {
+        local produced = GSTown.GetLastMonthProduction(town, cargo);
+        if (produced <= 0) continue;
+        local supplied = GSTown.GetLastMonthSupplied(town, cargo);
+        local percentage = GSTown.GetLastMonthTransportedPercentage(town, cargo);
+        if (percentage < 0) percentage = 0;
+        if (!first) out = out + ",";
+        first = false;
+        out = out + "\"" + Escape(GSCargo.GetCargoLabel(cargo)) + "\":{" +
+              "\"last_month\":" + produced +
+              ",\"supplied\":" + supplied +
+              ",\"transported\":" + ((supplied * percentage) / 100) + "}";
+    }
+    return out + "}";
 }
 
 function OpenTTDBenchBridge::IndustryProduction(industry) {
@@ -714,6 +744,9 @@ function OpenTTDBenchBridge::EngineJson(engine, mode) {
     out = out + ",\"cost\":" + GSEngine.GetPrice(engine);
     out = out + ",\"running_cost\":" + GSEngine.GetRunningCost(engine);
     out = out + ",\"reliability\":" + GSEngine.GetReliability(engine);
+    /* OpenTTD's own notion of how modern an engine is, so nothing here has to
+     * invent one from catalogue order. */
+    out = out + ",\"design_year\":" + GSDate.GetYear(GSEngine.GetDesignDate(engine));
     return out + "}";
 }
 
@@ -1146,11 +1179,7 @@ function OpenTTDBenchBridge::BuildStationOfKind(kind, action) {
         local front = ("towards" in action)
             ? TileOf(action.towards)
             : RoadFacingTile(tile);
-        if (front == null) {
-            return Result(false, "no side of " + TileText(tile) +
-                          " can take a road, so nothing could ever drive into a stop " +
-                          "there; the ground slopes the wrong way on all four", "null");
-        }
+        if (front == null) return Result(false, RoadFacingFailure(tile), "null");
         local ok = GSRoad.BuildRoadStation(tile, front, stop_type, GSStation.STATION_NEW);
         return Result(ok, "", CreatedStation(tile, ok));
     }
@@ -1236,11 +1265,7 @@ function OpenTTDBenchBridge::BuildDepotOfMode(mode, action) {
     if (front == null) {
         front = (mode == "ROAD") ? RoadFacingTile(tile) : NeighbourTile(tile);
     }
-    if (front == null) {
-        return Result(false, "no side of " + TileText(tile) + " can take a road, so " +
-                      "nothing could ever drive out of a depot there; the ground " +
-                      "slopes the wrong way on all four", "null");
-    }
+    if (front == null) return Result(false, RoadFacingFailure(tile), "null");
     local ok = false;
     if (mode == "ROAD") ok = GSRoad.BuildRoadDepot(tile, front);
     else if (mode == "RAIL") ok = GSRail.BuildRailDepot(tile, front);
@@ -1406,18 +1431,9 @@ function OpenTTDBenchBridge::MidpointTile(from_pair, to_pair) {
  * between the two tiles, which is the same slope constraint the connection
  * later has to satisfy. */
 function OpenTTDBenchBridge::RoadFacingTile(tile) {
-    local x = GSMap.GetTileX(tile);
-    local y = GSMap.GetTileY(tile);
-    local candidates = [
-        GSMap.GetTileIndex(x + 1, y),
-        GSMap.GetTileIndex(x - 1, y),
-        GSMap.GetTileIndex(x, y + 1),
-        GSMap.GetTileIndex(x, y - 1)
-    ];
-
     local test = GSTestMode();
     local usable = null;
-    foreach (candidate in candidates) {
+    foreach (candidate in FourNeighbours(tile)) {
         if (!GSMap.IsValidTile(candidate)) continue;
         if (!GSRoad.BuildRoad(candidate, tile)) continue;
         /* An existing road wins: the stop is then already on the network. */
@@ -1426,6 +1442,46 @@ function OpenTTDBenchBridge::RoadFacingTile(tile) {
     }
     test = null;
     return usable;
+}
+
+/* Why no side of this tile can take a road, in the game's own words.
+ *
+ * Written out per neighbour rather than summarised, because the first version
+ * asserted "the ground slopes the wrong way on all four" and the usual cause is
+ * nothing of the kind: in a town the neighbours are houses. An agent told the
+ * wrong reason moves one tile and fails again, which is exactly what one did,
+ * six turns running. */
+function OpenTTDBenchBridge::RoadFacingFailure(tile) {
+    local test = GSTestMode();
+    local parts = [];
+    foreach (candidate in FourNeighbours(tile)) {
+        if (!GSMap.IsValidTile(candidate)) {
+            parts.push(TileText(candidate) + " is off the map");
+            continue;
+        }
+        GSRoad.BuildRoad(candidate, tile);
+        parts.push(TileText(candidate) + ": " + ErrorText());
+    }
+    test = null;
+
+    local out = "nothing could drive into " + TileText(tile) + ", because no " +
+                "neighbouring tile can take a road leading into it -- ";
+    foreach (index, part in parts) {
+        if (index > 0) out = out + "; ";
+        out = out + part;
+    }
+    return out + ". Choose a tile with a clear, level neighbour.";
+}
+
+function OpenTTDBenchBridge::FourNeighbours(tile) {
+    local x = GSMap.GetTileX(tile);
+    local y = GSMap.GetTileY(tile);
+    return [
+        GSMap.GetTileIndex(x + 1, y),
+        GSMap.GetTileIndex(x - 1, y),
+        GSMap.GetTileIndex(x, y + 1),
+        GSMap.GetTileIndex(x, y - 1)
+    ];
 }
 
 function OpenTTDBenchBridge::NeighbourTile(tile) {

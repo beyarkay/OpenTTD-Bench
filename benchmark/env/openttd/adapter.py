@@ -71,27 +71,6 @@ VEHICLE_STATES: dict[int, str] = {
 }
 
 
-def _count_components(nodes: list[int], edges: list[tuple[int, int]]) -> int:
-    """Disjoint groups of stations, where a vehicle's route joins the stops it calls at.
-
-    A station nothing calls at is its own component, which is the intent: five
-    unconnected stations are five fragments, not one network.
-    """
-    parent = {node: node for node in nodes}
-
-    def find(node: int) -> int:
-        while parent.get(node, node) != node:
-            parent[node] = parent[parent[node]]
-            node = parent[node]
-        return node
-
-    for left, right in edges:
-        if left not in parent or right not in parent:
-            continue
-        a, b = find(left), find(right)
-        if a != b:
-            parent[a] = b
-    return len({find(node) for node in parent})
 
 
 def bridge_digest() -> str:
@@ -525,7 +504,7 @@ class OpenTTDEnvironment:
             "stations": [self._station_view(s) for s in state.get("stations") or []],
             "depots": [self._depot_view(d) for d in state.get("depots") or []],
             "industries": [self._industry_view(i) for i in state.get("industries") or []],
-            "towns": list(state.get("towns") or []),
+            "towns": [self._town_view(t) for t in state.get("towns") or []],
             "competitors": list(state.get("competitors") or []),
             "available_engines": [self._engine_view(e) for e in state.get("engines") or []],
             "terrain_legend": dict(TERRAIN_CODE_TO_NAME),
@@ -593,6 +572,20 @@ class OpenTTDEnvironment:
             "mode": mode,
             "tile": depot.get("tile"),
         }
+
+    @staticmethod
+    def _town_view(town: dict[str, Any]) -> dict[str, Any]:
+        """A town, with its cargo named the way everything else names cargo.
+
+        Towns carry ``produces`` for the same reason industries do: they are
+        where passengers and mail come from, and an agent planning a bus route
+        needs to see the volume it would be carrying.
+        """
+        view = dict(town)
+        view["produces"] = {
+            cargo_id(label): value for label, value in (town.get("produces") or {}).items()
+        }
+        return view
 
     @staticmethod
     def _industry_view(industry: dict[str, Any]) -> dict[str, Any]:
@@ -761,18 +754,14 @@ class OpenTTDEnvironment:
         }
 
     def _fleet_running_cost(self) -> int:
-        """Monthly running cost of the fleet, from each vehicle's engine.
+        """Monthly running cost of the fleet, as OpenTTD bills it.
 
-        OpenTTD quotes running costs per year and exposes them on the engine
-        rather than on the vehicle, so this multiplies out the fleet and divides
-        by twelve.
+        Each vehicle reports its own yearly running cost
+        (``GSVehicle.GetRunningCost``); this sums them and divides by twelve to
+        match the month the metric layer compares against revenue.
         """
-        per_engine = {
-            int(engine.get("engine_id", -1)): int(engine.get("running_cost", 0) or 0)
-            for engine in self._state.get("engines") or []
-        }
         yearly = sum(
-            per_engine.get(int(vehicle.get("engine", -1)), 0)
+            int(vehicle.get("running_cost", 0) or 0)
             for vehicle in self._state.get("vehicles") or []
         )
         return yearly // 12
@@ -793,14 +782,19 @@ class OpenTTDEnvironment:
         """
         stations = self._state.get("stations") or []
         industries = self._state.get("industries") or []
+        towns = self._state.get("towns") or []
 
         delivered: dict[str, int] = {}
-        for industry in industries:
-            for cargo, block in (industry.get("produces") or {}).items():
+        # Towns as well as industries: passengers and mail come from towns, and
+        # counting only industries scored a model that ran a bus network for a
+        # whole episode as having moved nothing at all.
+        for source in (*industries, *towns):
+            for cargo, block in (source.get("produces") or {}).items():
                 if isinstance(block, dict):
                     moved = int(block.get("transported", 0) or 0)
                     if moved:
-                        delivered[cargo] = delivered.get(cargo, 0) + moved
+                        label = cargo_id(cargo)
+                        delivered[label] = delivered.get(label, 0) + moved
 
         ratings: dict[str, float] = {}
         for station in stations:
@@ -813,7 +807,6 @@ class OpenTTDEnvironment:
 
         vehicles = self._state.get("vehicles") or []
         called_at: set[int] = set()
-        edges: list[tuple[int, int]] = []
         transfer_orders = 0
         routed = 0
         for vehicle in vehicles:
@@ -823,7 +816,6 @@ class OpenTTDEnvironment:
                 if order.get("station_id") is not None and int(order["station_id"]) >= 0
             ]
             called_at.update(stops)
-            edges.extend(zip(stops, stops[1:] + stops[:1]))
             transfer_orders += sum(
                 1
                 for order in (vehicle.get("orders") or [])
@@ -849,36 +841,29 @@ class OpenTTDEnvironment:
             "dead_end_stations": sum(
                 1 for station in stations if int(station.get("station_id", -1)) not in called_at
             ),
-            "towns_served": self._places_in_range(self._state.get("towns") or [], stations),
-            "industries_connected": self._places_in_range(industries, stations),
-            "connected_components": _count_components(
-                [int(station.get("station_id", -1)) for station in stations], edges
-            ),
+            "towns_served": self._places_served(towns),
+            "industries_connected": self._places_served(industries),
         }
 
     @staticmethod
-    def _places_in_range(places: list[dict[str, Any]], stations: list[dict[str, Any]]) -> int:
-        """Towns or industries with a station inside OpenTTD's catchment radius.
+    def _places_served(places: list[dict[str, Any]]) -> int:
+        """Towns or industries the network actually collected from last month.
 
-        Four tiles is the radius OpenTTD uses when modified catchment is off, which
-        is the default this benchmark runs with. Measured against the station's own
-        tile, so a multi-tile station is treated as its origin -- an understatement
-        rather than a flattering guess.
+        OpenTTD keeps this figure itself, per place and per cargo, so this reads
+        it rather than working out which stations sit within a catchment radius.
+        A recomputed catchment is a second implementation of a rule the game
+        already owns, and it counts a station built next to a town that nothing
+        ever calls at as "served", which the game does not.
         """
-        sites = [station.get("tile") for station in stations if station.get("tile")]
-        if not sites:
-            return 0
-        served = 0
-        for place in places:
-            tile = place.get("tile")
-            if not tile:
-                continue
+        return sum(
+            1
+            for place in places
             if any(
-                max(abs(int(tile[0]) - int(site[0])), abs(int(tile[1]) - int(site[1]))) <= 4
-                for site in sites
-            ):
-                served += 1
-        return served
+                int(block.get("transported", 0) or 0) > 0
+                for block in (place.get("produces") or {}).values()
+                if isinstance(block, dict)
+            )
+        )
 
     def infrastructure_snapshot(self) -> dict[str, Any]:
         """What the company has built.
@@ -927,28 +912,17 @@ class OpenTTDEnvironment:
         }
 
     def _technology_gap(self, engines_used: list[int]) -> float:
-        """How far behind the newest buildable engines the fleet is, as 0..1.
+        """Years between the fleet's engines and the newest one on sale.
 
-        Each engine is placed in the catalogue of engines buildable *now* for the
-        same mode, ordered newest first, and its position taken as a fraction of
-        that list. Zero means a state-of-the-art fleet, one means the oldest thing
-        still on sale. An engine no longer sold counts as 1.0, not as missing.
-
-        A fraction rather than a count of generations: OpenTTD has no notion of a
-        generation, and counting places in the list gave 9.0 for a perfectly
-        ordinary 1950 lorry, which is not a number anything can be normalised by.
+        Design year is OpenTTD's own figure (``GSEngine.GetDesignDate``), so this
+        is a subtraction rather than a ranking invented here. The first version
+        ranked engines by position in the catalogue and reported 9.0 for an
+        ordinary 1950 lorry, against a metric that normalised over 3.
         """
-        if not engines_used:
-            return 0.0
-        by_mode: dict[Any, list[int]] = {}
-        for engine in self._state.get("engines") or []:
-            by_mode.setdefault(engine.get("mode"), []).append(int(engine.get("engine_id", -1)))
-
-        position: dict[int, float] = {}
-        for engines in by_mode.values():
-            newest_first = sorted(engines, reverse=True)
-            span = max(1, len(newest_first) - 1)
-            for rank, engine_id in enumerate(newest_first):
-                position[engine_id] = rank / span
-        gaps = [position.get(engine_id, 1.0) for engine_id in engines_used]
-        return round(sum(gaps) / len(gaps), 3)
+        design_year = {
+            int(engine.get("engine_id", -1)): int(engine.get("design_year", 0) or 0)
+            for engine in self._state.get("engines") or []
+        }
+        newest = max(design_year.values(), default=0)
+        years = [newest - design_year[e] for e in engines_used if e in design_year]
+        return round(sum(years) / len(years), 1) if years else 0.0

@@ -100,21 +100,6 @@ def backlog_per_vehicle(episode: EpisodeData) -> float:
 
 
 @metric(
-    "logistics.network_connectivity",
-    unit="ratio",
-    description=(
-        "One divided by the number of disjoint network components, so a single "
-        "connected network scores 1.0 and five fragments score 0.2."
-    ),
-)
-def network_connectivity(episode: EpisodeData) -> float:
-    components = float(episode.final.logistics.get("connected_components", 0))
-    if components <= 0:
-        return 0.0
-    return 1.0 / components
-
-
-@metric(
     "logistics.dead_end_stations",
     unit="count",
     description="Stations at the end that no vehicle ever calls at: pure sunk cost.",

@@ -41,36 +41,6 @@ def diversification(episode: EpisodeData) -> float:
 
 
 @metric(
-    "subjective.aesthetic_network_score",
-    unit="ratio",
-    description=(
-        "HEURISTIC. Rewards networks that are connected and not sprawling: the mean of "
-        "(a) 1/components, and (b) a penalty term that peaks when track per station is "
-        "between 8 and 30 tiles and falls off outside that band. Encodes a specific taste "
-        "for compact, connected networks and has no economic justification."
-    ),
-    subjective=True,
-)
-def aesthetic_network_score(episode: EpisodeData) -> float:
-    components = float(episode.final.logistics.get("connected_components", 0))
-    connectivity = 1.0 / components if components > 0 else 0.0
-
-    infrastructure = episode.final.infrastructure
-    tiles = float(infrastructure.get("rail_tiles", 0)) + float(infrastructure.get("road_tiles", 0))
-    stations = float(infrastructure.get("stations", 0))
-    density = safe_div(tiles, stations)
-    if density <= 0:
-        tidiness = 0.0
-    elif 8.0 <= density <= 30.0:
-        tidiness = 1.0
-    elif density < 8.0:
-        tidiness = density / 8.0
-    else:
-        tidiness = max(0.0, 1.0 - (density - 30.0) / 60.0)
-    return (connectivity + tidiness) / 2.0
-
-
-@metric(
     "subjective.station_naming_consistency",
     unit="ratio",
     description=(
