@@ -264,12 +264,7 @@ class HeuristicProvider(Provider):
                     continue
                 if second["station_id"] in (first.get("connected_to") or []):
                     continue
-                actions = self._connect(
-                    first["tile"],
-                    second["tile"],
-                    mode,
-                    list((state.get("map") or {}).get("terrain") or []),
-                )
+                actions = self._connect(first["tile"], second["tile"], mode)
                 if actions:
                     return actions, (
                         f"Repairing {vehicle['name']}: connecting {first['name']} to {second['name']}."
@@ -425,12 +420,12 @@ class HeuristicProvider(Provider):
             {"action": "BuildStation", "tile": source, "kind": "TRUCK"},
             {"action": "BuildStation", "tile": destination, "kind": "TRUCK"},
         ]
-        terrain = list((state.get("map") or {}).get("terrain") or [])
-        actions.extend(self._connect(source, destination, "ROAD", terrain))
+        actions.extend(self._connect(source, destination, "ROAD"))
 
         # The depot needs its own buildable tile, so the two station tiles just
         # claimed are treated as occupied when choosing it.
         map_info = state.get("map", {})
+        terrain = _terrain_lookup(map_info)
         occupied = _occupied_tiles(state) | {tuple(source), tuple(destination)}
         depot_tile = _free_tile(
             source,
@@ -464,7 +459,7 @@ class HeuristicProvider(Provider):
         map_info = state.get("map", {})
         width = int(map_info.get("width", 64))
         height = int(map_info.get("height", 64))
-        terrain = list(map_info.get("terrain") or [])
+        terrain = _terrain_lookup(map_info)
 
         # Every industry OpenTTD reports exists; a closed one is simply absent
         # from the observation, so there is no flag to filter on.
@@ -498,10 +493,6 @@ class HeuristicProvider(Provider):
                     drop = _free_tile(sink_tile, occupied, width, height, terrain=terrain)
                     if load is None or drop is None:
                         continue
-                    # A route is only worth opening if a land path plausibly
-                    # exists; an L-shaped road across a lake never will.
-                    if not _land_path_exists(load, drop, terrain):
-                        continue
                     score = rate * (distance ** 0.75)
                     candidates.append(
                         (-score, producer["industry_id"], sink_id, load, drop, cargo)
@@ -517,7 +508,6 @@ class HeuristicProvider(Provider):
         start: Sequence[int],
         end: Sequence[int],
         mode: str,
-        terrain: Sequence[str] = (),
     ) -> list[dict[str, Any]]:
         """Join two tiles, letting OpenTTD's pathfinder do the routing for road.
 
@@ -525,24 +515,17 @@ class HeuristicProvider(Provider):
         road cannot be laid out of a bay truck stop at all, so both segments were
         refused and the baseline left every station it built unconnected. Rail
         still uses the L, because ConnectRoad is road-only.
+
+        The L used to be screened against the terrain grid first, to avoid laying
+        it across a lake. The observation no longer carries the ground between two
+        places -- ConnectRoad's pathfinder is what reads that -- so the screening
+        is gone with it, and a rail L over water is refused by the game instead.
         """
         if mode != "RAIL":
             return [{"action": "ConnectRoad", "from": list(start), "to": list(end)}]
 
         action = "BuildRail"
-        corners = [[end[0], start[1]], [start[0], end[1]]]
-        if terrain:
-            viable = [
-                corner
-                for corner in corners
-                if _straight_is_land(start, corner, terrain)
-                and _straight_is_land(corner, end, terrain)
-            ]
-            if not viable:
-                return []
-            corners = viable
-
-        corner = corners[0]
+        corner = [end[0], start[1]]
         segments: list[dict[str, Any]] = []
         if corner != list(start):
             segments.append({"action": action, "from": list(start), "to": corner})
@@ -602,17 +585,32 @@ def _production_rate(production: Any) -> float:
         return 0.0
 
 
-def _terrain_at(terrain: Sequence[str], x: int, y: int) -> str:
-    """Terrain code at a tile, or ``W`` when out of range.
+def _terrain_lookup(map_info: dict[str, Any]) -> dict[tuple[int, int], str]:
+    """The observation's terrain windows, flattened to one code per tile.
 
-    Treating unknown tiles as water is the conservative choice: it makes the
+    The observation gives ground as squares around the places a station can serve
+    rather than as a whole grid, so a tile is either inside one of them or unknown.
+    """
+    tiles: dict[tuple[int, int], str] = {}
+    for window in map_info.get("terrain") or []:
+        origin = window.get("origin") or [0, 0]
+        x0, y0 = int(origin[0]), int(origin[1])
+        for offset, row in enumerate(window.get("rows") or []):
+            for index, code in enumerate(str(row)):
+                tiles[(x0 + index, y0 + offset)] = code
+    for change in map_info.get("terrain_changes") or []:
+        if len(change) == 3:
+            tiles[(int(change[0]), int(change[1]))] = str(change[2])
+    return tiles
+
+
+def _terrain_at(terrain: dict[tuple[int, int], str], x: int, y: int) -> str:
+    """Terrain code at a tile, or ``W`` when the observation does not cover it.
+
+    Treating an uncovered tile as water is the conservative choice: it makes the
     baseline decline a site rather than propose a build that will be rejected.
     """
-    if 0 <= y < len(terrain):
-        row = terrain[y]
-        if 0 <= x < len(row):
-            return row[x]
-    return "W"
+    return terrain.get((x, y), "W")
 
 
 def _occupied_tiles(state: dict[str, Any]) -> set[tuple[int, int]]:
@@ -640,11 +638,11 @@ def _free_tile(
     height: int,
     radius: int = 3,
     *,
-    terrain: Sequence[str] = (),
+    terrain: dict[tuple[int, int], str] | None = None,
 ) -> list[int] | None:
     """The cheapest nearby buildable, unoccupied tile, searched nearest-first.
 
-    Reads the terrain grid from the observation, so the baseline does not propose
+    Reads the terrain the observation covers, so the baseline does not propose
     builds on water. Ties break on coordinates, keeping the choice stable.
     """
     cost_order = {"F": 0, "R": 1, "H": 2, "M": 3}
@@ -657,6 +655,8 @@ def _free_tile(
             if (x, y) in occupied:
                 continue
             code = _terrain_at(terrain, x, y) if terrain else "F"
+            if code == "X":
+                continue
             if code == "W":
                 continue
             best.append((abs(dx) + abs(dy), cost_order.get(code, 4), x, y))
@@ -666,25 +666,3 @@ def _free_tile(
     return [best[0][2], best[0][3]]
 
 
-def _land_path_exists(start: Sequence[int], end: Sequence[int], terrain: Sequence[str]) -> bool:
-    """Whether either L-shaped route between two tiles stays on land.
-
-    The baseline only builds straight segments, so this is exactly the question
-    it needs answered -- not general reachability.
-    """
-    if not terrain:
-        return True
-    for corner in ((end[0], start[1]), (start[0], end[1])):
-        if _straight_is_land(start, corner, terrain) and _straight_is_land(corner, end, terrain):
-            return True
-    return False
-
-
-def _straight_is_land(start: Sequence[int], end: Sequence[int], terrain: Sequence[str]) -> bool:
-    dx = (end[0] > start[0]) - (end[0] < start[0])
-    dy = (end[1] > start[1]) - (end[1] < start[1])
-    steps = max(abs(end[0] - start[0]), abs(end[1] - start[1]))
-    for index in range(steps + 1):
-        if _terrain_at(terrain, start[0] + dx * index, start[1] + dy * index) == "W":
-            return False
-    return True

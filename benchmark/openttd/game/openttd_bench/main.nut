@@ -372,7 +372,17 @@ function OpenTTDBenchBridge::BuildFinance(company) {
 }
 
 function OpenTTDBenchBridge::BuildMap(unused) {
-    return "{\"width\":" + GSMap.GetMapSizeX() + ",\"height\":" + GSMap.GetMapSizeY() + "}";
+    /* How far a station reaches is a game setting, not a constant: modified
+     * catchment gives a truck stop 3 tiles and a train station 4, and turning it
+     * off gives every one of them 4. The harness shows the agent the ground within
+     * reach of somewhere it could build, so it has to ask rather than assume. */
+    local coverage = GSStation.GetCoverageRadius(GSStation.STATION_TRUCK_STOP);
+    local train = GSStation.GetCoverageRadius(GSStation.STATION_TRAIN);
+    local bus = GSStation.GetCoverageRadius(GSStation.STATION_BUS_STOP);
+    if (train > coverage) coverage = train;
+    if (bus > coverage) coverage = bus;
+    return "{\"width\":" + GSMap.GetMapSizeX() + ",\"height\":" + GSMap.GetMapSizeY() +
+           ",\"station_coverage\":" + coverage + "}";
 }
 
 function OpenTTDBenchBridge::BuildTerrain(y0, rows) {

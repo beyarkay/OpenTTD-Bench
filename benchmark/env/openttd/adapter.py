@@ -23,11 +23,11 @@ import shutil
 import time
 from dataclasses import replace
 from pathlib import Path
-from typing import Any
+from typing import Any, Sequence
 
 from ...core.jsonio import dumps
 from ...version import OPENTTD_PINNED_VERSION, PROTOCOL_VERSION
-from ..actions import ACTION_NAMES
+from ..actions import ACTION_NAMES, ACTIONS_BY_CATEGORY
 from ..base import ActionOutcome, EnvironmentError_, TurnReport
 from .admin_client import AdminClient
 from .admin_protocol import UpdateFrequency, UpdateType
@@ -51,6 +51,14 @@ BRIDGE_ACTIONS: frozenset[str] = frozenset(ACTION_NAMES)
 #: chunks; the grid is reassembled and cached on this side.
 TERRAIN_PAGE_ROWS = 24
 
+#: Actions that can change what a tile is. Taken from the action registry rather
+#: than listed here, so a new way to build cannot forget to invalidate the map.
+GROUND_CHANGING_ACTIONS: frozenset[str] = frozenset(ACTIONS_BY_CATEGORY["infrastructure"])
+
+#: Used when the bridge is too old to report the game's own catchment radius.
+#: OpenTTD's unmodified radius for every station type.
+DEFAULT_STATION_COVERAGE = 4
+
 #: The GameScript bridge, installed fresh into every episode's working directory.
 BRIDGE_SOURCE = Path(__file__).resolve().parents[2] / "openttd" / "game" / "openttd_bench"
 
@@ -70,6 +78,69 @@ VEHICLE_STATES: dict[int, str] = {
 }
 
 
+
+
+def _terrain_windows(
+    terrain: Sequence[str],
+    anchors: Sequence[tuple[int, int]],
+    radius: int,
+    width: int,
+    height: int,
+) -> list[dict[str, Any]]:
+    """One square of ground per place, clipped to the map, without repeats.
+
+    A window is emitted as its top-left ``origin`` and its rows, so the class of
+    tile ``[x, y]`` inside it is ``rows[y - origin[1]][x - origin[0]]`` -- the same
+    indexing as the full grid, over a smaller area.
+
+    Places cluster: an industry beside a town, three stations in one valley. A box
+    already inside one that has been emitted is dropped, which on a default map
+    removes about a third of them for the cost of comparing corners.
+    """
+    if not terrain:
+        return []
+    boxes: list[tuple[int, int, int, int]] = []
+    for x, y in anchors:
+        left = max(0, x - radius)
+        top = max(0, y - radius)
+        right = min(width, x + radius + 1)
+        bottom = min(height, y + radius + 1)
+        if right <= left or bottom <= top:
+            continue
+        box = (left, top, right, bottom)
+        if any(
+            kept[0] <= left and kept[1] <= top and kept[2] >= right and kept[3] >= bottom
+            for kept in boxes
+        ):
+            continue
+        boxes.append(box)
+
+    windows: list[dict[str, Any]] = []
+    for left, top, right, bottom in boxes:
+        rows = [terrain[y][left:right] for y in range(top, min(bottom, len(terrain)))]
+        if rows:
+            windows.append({"origin": [left, top], "rows": rows})
+    return windows
+
+
+def _terrain_changes(opening: Sequence[str], current: Sequence[str]) -> list[list[Any]]:
+    """Tiles that are not what they were when the episode started.
+
+    Measured against the opening map rather than against last turn, so a station
+    built in month two is still visible in month twenty. Each entry is
+    ``[x, y, code]``: what the tile is *now*.
+    """
+    if not opening or not current:
+        return []
+    changes: list[list[Any]] = []
+    for y in range(min(len(opening), len(current))):
+        was, now = opening[y], current[y]
+        if was == now:
+            continue
+        for x in range(min(len(was), len(now))):
+            if was[x] != now[x]:
+                changes.append([x, y, now[x]])
+    return changes
 
 
 def bridge_digest() -> str:
@@ -117,7 +188,16 @@ class OpenTTDEnvironment:
         self._days_per_turn = 30
         self._date = "1950-01-01"
         self._state: dict[str, Any] = {}
+        #: The map as it stands now, rescanned whenever the agent has changed
+        #: ground. A full scan is 65,536 tiles and measures 6.5s, so it is only
+        #: paid for after an action that could have altered a tile.
         self._terrain: list[str] = []
+        #: The map as it stood when the episode began. Every turn's ``changes``
+        #: list is measured against this rather than against the previous turn, so
+        #: the agent sees everything it has built rather than only last month's
+        #: work, and a resumed episode reports the same set as an unbroken one.
+        self._terrain_opening: list[str] = []
+        self._terrain_is_stale = False
         #: Set when an accepted action has changed the world since the last state
         #: fetch. The validator re-reads the observation after every accepted
         #: mutating action, so serving a stale one would judge later actions in a
@@ -224,6 +304,8 @@ class OpenTTDEnvironment:
         self._await_bridge()
         self._state = self._request_state()
         self._terrain = self._request_terrain()
+        self._terrain_opening = list(self._terrain)
+        self._terrain_is_stale = False
         return self.observe()
 
     def _ensure_company(self, config: ServerConfig, *, attempts: int = 6) -> None:
@@ -320,12 +402,20 @@ class OpenTTDEnvironment:
             "days_per_turn": self._days_per_turn,
             "seed": self._seed,
             "openttd_version": OPENTTD_PINNED_VERSION,
+            # The savegame holds the world as it is, not as it was found. Without
+            # the opening map, a resumed episode would measure its changes against
+            # the world it resumed into and report that the agent had built
+            # nothing.
+            "opening_terrain": list(self._terrain_opening),
         }
 
     def restore_turn(self, checkpoint: dict[str, Any]) -> None:
         """Adopt the turn position recorded alongside a savegame."""
         self._turn = int(checkpoint.get("turn", 0))
         self._days_per_turn = int(checkpoint.get("days_per_turn", self._days_per_turn))
+        opening = checkpoint.get("opening_terrain")
+        if opening:
+            self._terrain_opening = [str(row) for row in opening]
 
     def close(self) -> None:
         if self._client is not None:
@@ -431,8 +521,8 @@ class OpenTTDEnvironment:
         """Fetch the terrain grid, one band of rows at a time.
 
         Paged because a 256x256 grid is far larger than one admin payload, and
-        cached because terrain only changes when the agent terraforms -- paying for
-        it every turn would dominate the wall time of an episode.
+        held on this side because a full scan measures 6.5s against a live server
+        -- worth paying after the agent has built something, not every turn.
         """
         rows: dict[int, str] = {}
         height = None
@@ -448,6 +538,47 @@ class OpenTTDEnvironment:
                 rows[int(page.get("y0", 0)) + offset] = str(row)
             next_row = int(page.get("y0", 0)) + len(page_rows)
         return [rows[index] for index in sorted(rows)]
+
+    def _map_view(self, raw_map: dict[str, Any], state: dict[str, Any]) -> dict[str, Any]:
+        """The map, as the ground near somewhere worth building plus what changed.
+
+        A 256x256 grid is 65,536 characters, two thirds of the whole observation,
+        and identical from one turn to the next. Sending it whole every turn spends
+        most of the prompt restating a constant.
+
+        What is sent instead is the ground within reach of the places a station can
+        serve -- industries, towns, and the company's own stations and depots --
+        because a station only collects from tiles inside its catchment, so no
+        other tile is one the agent could usefully build on. The radius is
+        OpenTTD's own :func:`GSStation.GetCoverageRadius`, plus one tile for the
+        road or track that reaches the station.
+
+        The ground *between* two places is deliberately not sent: ``ConnectRoad``
+        hands routing to OpenTTD's pathfinder, which goes around, over or under
+        whatever is in the way, so the agent never has to inspect it.
+        """
+        width = int(raw_map.get("width", 0))
+        height = int(raw_map.get("height", 0))
+        coverage = int(raw_map.get("station_coverage", DEFAULT_STATION_COVERAGE) or
+                       DEFAULT_STATION_COVERAGE)
+        radius = coverage + 1
+
+        anchors: list[tuple[int, int]] = []
+        for section in ("industries", "towns", "stations", "depots"):
+            for entry in state.get(section) or []:
+                tile = entry.get("tile")
+                if isinstance(tile, (list, tuple)) and len(tile) == 2:
+                    anchors.append((int(tile[0]), int(tile[1])))
+
+        return {
+            "width": width,
+            "height": height,
+            "station_coverage": coverage,
+            "terrain_radius": radius,
+            "terrain": _terrain_windows(self._terrain, anchors, radius, width, height),
+            "terrain_changes": _terrain_changes(self._terrain_opening, self._terrain),
+            "terrain_codes": dict(TERRAIN_CODE_TO_NAME),
+        }
 
     # ==================================================================
     # Environment interface
@@ -486,12 +617,7 @@ class OpenTTDEnvironment:
             "revenue_last_turn": income,
             "costs_last_turn": expenses,
             "profit_last_turn": income - expenses,
-            "map": {
-                "width": int(raw_map.get("width", 0)),
-                "height": int(raw_map.get("height", 0)),
-                "terrain": list(self._terrain),
-                "terrain_codes": dict(TERRAIN_CODE_TO_NAME),
-            },
+            "map": self._map_view(raw_map, state),
             "goal": getattr(self._scenario, "goal", ""),
             "vehicles": [self._vehicle_view(v) for v in state.get("vehicles") or []],
             "stations": [self._station_view(s) for s in state.get("stations") or []],
@@ -662,10 +788,13 @@ class OpenTTDEnvironment:
             return ActionOutcome.rejected("the bridge returned no result for this action")
         first = results[0]
         if first.get("ok"):
-            # Terraforming changes the terrain grid the observation carries, and
-            # nothing else does, so only that action pays for a re-fetch.
-            if name == "Terraform":
-                self._terrain = self._request_terrain()
+            # Only Terraform used to invalidate the map, so a station or depot
+            # built during an episode never appeared on it -- three stations and a
+            # depot in a measured run all still read FLAT, which is an invitation
+            # to build on top of them. Rescanning costs 6.5s, so it is deferred to
+            # the end of the turn rather than paid per action.
+            if name in GROUND_CHANGING_ACTIONS:
+                self._terrain_is_stale = True
             if name != "SkipTurn":
                 self._state_is_stale = True
             created = first.get("created") or {}
@@ -692,6 +821,9 @@ class OpenTTDEnvironment:
         self._turn += 1
         self._state = self._request_state()
         self._state_is_stale = False
+        if self._terrain_is_stale:
+            self._terrain = self._request_terrain()
+            self._terrain_is_stale = False
 
         if self._turn >= self._total_turns():
             self._done = True

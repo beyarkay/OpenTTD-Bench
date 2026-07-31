@@ -58,8 +58,18 @@ Miss any one and the route earns nothing.
 
 # Terrain
 
-`map.terrain` is the full map: one string per row, so the class of tile `[x, y]`
-is `map.terrain[y][x]`, decoded via `map.terrain_codes`.
+`map.terrain` is a list of squares of ground, one around each industry, town,
+station and depot -- everywhere a station could reach something. Each has an
+`origin` of `[x0, y0]` and `rows`, so the class of tile `[x, y]` inside it is
+`rows[y - y0][x - x0]`, decoded via `map.terrain_codes`.
+
+Ground away from all of those is not shown, and you do not need it: a station
+only collects from within `map.station_coverage` tiles of itself, and
+`ConnectRoad` routes between two places on its own.
+
+`map.terrain_changes` lists every tile that is no longer what it was when the
+game began, as `[x, y, code]` -- which is mostly what you have built. A tile you
+built a station on reads BLOCKED, so do not try to build there again.
 
 - **BLOCKED** -- something is already there: a house, trees, a road, someone
   else's building. Nothing can be built on it. `Demolish` may clear it, at a

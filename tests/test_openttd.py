@@ -309,7 +309,7 @@ class TestGameScriptSource:
         import re
         from pathlib import Path
 
-        from benchmark.env.openttd.adapter import OpenTTDEnvironment
+        from benchmark.env.openttd.adapter import OpenTTDEnvironment, _terrain_windows
 
         environment = OpenTTDEnvironment.__new__(OpenTTDEnvironment)
         published = {
@@ -321,11 +321,17 @@ class TestGameScriptSource:
             "competitors", "available_engines", "terrain_legend", "recent_events",
             # Reply-format fields, which the prompt also names in backticks.
             "actions", "thoughts", "plan", "notes", "reason", "horizon_turns",
-            "goals", "terrain", "terrain_codes", "population", "rating",
+            "goals", "population", "rating",
         }
         for view in ("_station_view", "_vehicle_view", "_industry_view",
                      "_engine_view", "_depot_view"):
             published |= set(getattr(environment, view)({}))
+
+        # The map section and the shape of one terrain window, from the code that
+        # builds them rather than from a copy kept here that can drift.
+        environment._terrain = environment._terrain_opening = ["FF", "FF"]
+        published |= set(environment._map_view({"width": 2, "height": 2}, {}))
+        published |= set(_terrain_windows(["FF", "FF"], [(0, 0)], 1, 2, 2)[0])
 
         named: set[str] = set()
         for path in (Path(__file__).resolve().parent.parent / "benchmark" / "prompts" / "v1").glob("*.md"):
@@ -347,6 +353,102 @@ class TestGameScriptSource:
             if not line.strip().startswith(("*", "/*", "//"))
         ]
         assert not any("bindenv" in line for line in code)
+
+
+class TestTheMapTheAgentSees:
+    """The map used to be the whole 256x256 grid, resent every turn.
+
+    That is 67,074 bytes, two thirds of the observation, and byte-identical from
+    one turn to the next -- most of the prompt spent restating a constant. Worse,
+    it was only re-read after `Terraform`, so a station built during an episode
+    never appeared on it: in a measured three-seed run, three stations and a depot
+    all still read FLAT, which invites the agent to build on top of them.
+    """
+
+    @staticmethod
+    def _grid(width, height, fill="F"):
+        return [fill * width for _ in range(height)]
+
+    def test_a_window_is_indexed_the_same_way_the_full_grid_was(self):
+        from benchmark.env.openttd.adapter import _terrain_windows
+
+        grid = ["FFFFF", "FFWFF", "FFFFF", "FFFFF", "FFFFF"]
+        window = _terrain_windows(grid, [(2, 1)], 1, 5, 5)[0]
+        x0, y0 = window["origin"]
+        assert window["rows"][1 - y0][2 - x0] == grid[1][2] == "W"
+
+    def test_every_place_worth_serving_gets_ground_around_it(self):
+        from benchmark.env.openttd.adapter import _terrain_windows
+
+        anchors = [(10, 10), (60, 40), (3, 61)]
+        windows = _terrain_windows(self._grid(64, 64), anchors, 4, 64, 64)
+        covered = {
+            (window["origin"][0] + column, window["origin"][1] + row)
+            for window in windows
+            for row, line in enumerate(window["rows"])
+            for column in range(len(line))
+        }
+        for anchor in anchors:
+            assert anchor in covered
+
+    def test_ground_at_the_map_edge_is_clipped_not_wrapped(self):
+        from benchmark.env.openttd.adapter import _terrain_windows
+
+        window = _terrain_windows(self._grid(20, 20), [(0, 19)], 4, 20, 20)[0]
+        assert window["origin"] == [0, 15]
+        assert all(len(row) == 5 for row in window["rows"])
+        assert len(window["rows"]) == 5
+
+    def test_a_place_inside_another_place_is_not_sent_twice(self):
+        """Industries cluster beside towns, so the same ground is in range of
+        several of them. Emitting a box already covered by one just spends bytes.
+        """
+        from benchmark.env.openttd.adapter import _terrain_windows
+
+        windows = _terrain_windows(self._grid(40, 40), [(20, 20), (20, 20)], 4, 40, 40)
+        assert len(windows) == 1
+
+    def test_changes_are_measured_against_the_opening_map(self):
+        """Against the previous turn, a station built in month two would vanish
+        from the report in month three -- and it is still there.
+        """
+        from benchmark.env.openttd.adapter import _terrain_changes
+
+        opening = ["FFFF", "FFFF"]
+        now = ["FFXF", "FFFF"]
+        assert _terrain_changes(opening, now) == [[2, 0, "X"]]
+
+    def test_an_untouched_map_reports_no_changes(self):
+        from benchmark.env.openttd.adapter import _terrain_changes
+
+        grid = self._grid(16, 16)
+        assert _terrain_changes(grid, list(grid)) == []
+
+    def test_the_map_is_re_read_after_anything_that_changes_ground(self):
+        """Only Terraform used to invalidate it, so BuildStation and BuildDepot
+        left the agent looking at ground that no longer existed.
+        """
+        from benchmark.env.openttd.adapter import GROUND_CHANGING_ACTIONS
+
+        for action in ("BuildStation", "BuildDepot", "Demolish", "Terraform",
+                       "ConnectRoad", "BuildRoad", "BuildRail", "BuildBridge"):
+            assert action in GROUND_CHANGING_ACTIONS
+        for action in ("PurchaseVehicle", "TakeLoan", "SkipTurn", "RenameStation"):
+            assert action not in GROUND_CHANGING_ACTIONS
+
+    def test_the_map_costs_a_fraction_of_what_the_full_grid_did(self):
+        """The point of the change, asserted on the real thing: a default OpenTTD
+        map with the object counts a real episode produced.
+        """
+        from benchmark.core.jsonio import dumps
+        from benchmark.env.openttd.adapter import _terrain_windows
+
+        width = height = 256
+        grid = self._grid(width, height)
+        # 55 industries and 27 towns, the counts a measured seed produced.
+        anchors = [((index * 37) % width, (index * 53) % height) for index in range(82)]
+        windows = _terrain_windows(grid, anchors, 4, width, height)
+        assert len(dumps(windows)) < len(dumps(grid)) / 3
 
 
 @needs_binary

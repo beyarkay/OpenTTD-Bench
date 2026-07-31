@@ -92,7 +92,15 @@ class StubEnvironment:
             "map": {
                 "width": WIDTH,
                 "height": HEIGHT,
-                "terrain": ["F" * WIDTH for _ in range(HEIGHT)],
+                "station_coverage": 3,
+                "terrain_radius": 4,
+                # The same shape the OpenTTD adapter publishes: ground as squares
+                # around somewhere worth building, not as a whole grid. This stub
+                # is small enough that one square covers it.
+                "terrain": [
+                    {"origin": [0, 0], "rows": ["F" * WIDTH for _ in range(HEIGHT)]}
+                ],
+                "terrain_changes": [],
                 "terrain_codes": {"F": "FLAT", "W": "WATER"},
             },
             "goal": getattr(self._scenario, "goal", ""),

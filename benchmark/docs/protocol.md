@@ -33,7 +33,7 @@ A JSON object. Fields the agent can rely on at protocol version 2:
 | `turn`, `turns_remaining`, `date`, `days_per_turn` | Position in the episode |
 | `cash`, `loan`, `max_loan`, `company_value`, `net_worth` | Company finances |
 | `revenue_last_turn`, `costs_last_turn`, `profit_last_turn` | Last turn's flow |
-| `map` | `width`, `height`, `terrain` (row strings), `terrain_codes`. A tile is `WATER`, `BLOCKED` (occupied — nothing can be built), `FLAT`, `HILLY` or `MOUNTAIN` |
+| `map` | `width`, `height`, `station_coverage`, `terrain` (squares of ground), `terrain_changes`, `terrain_codes`. A tile is `WATER`, `BLOCKED` (occupied — nothing can be built), `FLAT`, `HILLY` or `MOUNTAIN` |
 | `goal` | The scenario's stated objective |
 | `vehicles` | Owned fleet: `vehicle_id`, `kind`, `engine_id`, `tile`, `orders`, `cargo`, speed, reliability, age, profit, `in_depot`, `stopped` |
 | `stations` | Owned stations: `station_id`, `name`, `tile`, `kinds` (a list — OpenTTD merges adjacent stops into one station), `kind` (the first), `waiting`, `ratings` |
@@ -56,9 +56,30 @@ shapes what an agent can plan:
   inferred from distance, and whether two stations are connected has to be
   inferred from whether vehicles between them actually deliver.
 
-`map.terrain` is a list of strings, one per row: the class of tile `[x, y]` is
-`map.terrain[y][x]`. Withholding it would test guessing rather than planning — a
-human player can see the landscape, so the agent gets the structured equivalent.
+### The map
+
+A human player can see the landscape, so the agent gets the structured
+equivalent — withholding it would test guessing rather than planning. What it
+does not get is the whole grid every turn. On a default 256×256 map that is
+67,074 bytes, two thirds of the observation, byte-identical from one turn to the
+next.
+
+`map.terrain` is instead a list of squares, one around each industry, town,
+station and depot. Each has an `origin` of `[x0, y0]` and `rows`, so the class of
+tile `[x, y]` inside it is `rows[y - y0][x - x0]` — the same indexing as the full
+grid, over a smaller area. Squares already contained in another are dropped.
+
+The radius is `map.station_coverage` (OpenTTD's own
+`GSStation.GetCoverageRadius`, which the game's catchment settings decide) plus
+one tile for the road or track reaching the station. Beyond that there is nothing
+to show: a station only collects from inside its catchment, and `ConnectRoad`
+hands the ground *between* two places to OpenTTD's pathfinder, which the agent
+never has to inspect.
+
+`map.terrain_changes` lists every tile that differs from the map as the episode
+found it, as `[x, y, code]`. Measured against the opening map rather than the
+previous turn, so something built in month two is still reported in month twenty,
+and a resumed episode reports the same set as an unbroken one.
 
 ## Response envelope
 
