@@ -532,6 +532,17 @@ class TestTheMapTheAgentSees:
         assert len(dumps(windows)) < len(dumps(grid)) / 3
 
 
+def _covered_tiles(map_info):
+    """The observation's squares of ground, flattened to one code per tile."""
+    tiles = {}
+    for window in map_info.get("terrain") or []:
+        x0, y0 = window["origin"]
+        for offset, row in enumerate(window["rows"]):
+            for index, code in enumerate(row):
+                tiles[(x0 + index, y0 + offset)] = code
+    return tiles
+
+
 @needs_binary
 class TestLiveBridge:
     """The end-to-end check: a real server, a real build, a real purchase.
@@ -545,7 +556,12 @@ class TestLiveBridge:
         observation = environment.observe()
         assert observation["protocol_version"]
         assert observation["map"]["width"] == 64
-        assert len(observation["map"]["terrain"]) == observation["map"]["height"]
+        # The map is squares of ground around the places worth serving, so what
+        # completeness means is that every one of them got some.
+        covered = _covered_tiles(observation["map"])
+        assert covered
+        for place in observation["industries"] + observation["towns"]:
+            assert tuple(place["tile"]) in covered, place["name"]
         assert observation["towns"] and observation["industries"]
         assert observation["available_engines"]
         assert observation["cash"] > 0
@@ -562,7 +578,7 @@ class TestLiveBridge:
 
     def test_a_route_can_be_built_and_staffed(self, environment):
         observation = environment.observe()
-        terrain = observation["map"]["terrain"]
+        terrain = _covered_tiles(observation["map"])
 
         def flat_near(tile, radius=5):
             for distance in range(1, radius + 1):
@@ -570,10 +586,8 @@ class TestLiveBridge:
                     for dx in range(-distance, distance + 1):
                         if abs(dx) + abs(dy) != distance:
                             continue
-                        x, y = tile[0] + dx, tile[1] + dy
-                        if 0 <= y < len(terrain) and 0 <= x < len(terrain[y]):
-                            if terrain[y][x] == "F":
-                                return [x, y]
+                        if terrain.get((tile[0] + dx, tile[1] + dy)) == "F":
+                            return [tile[0] + dx, tile[1] + dy]
             return None
 
         industry = observation["industries"][0]
@@ -630,12 +644,36 @@ class TestLiveBridge:
             outcome = environment.apply(action)
             assert "does not implement" not in outcome.reason, action
 
-    def test_time_advances_and_state_is_re_read(self, environment):
-        before = environment.observe()["date"]
+    def test_a_turn_is_exactly_the_days_it_asked_for(self, environment):
+        """`after != before` was all this used to check, and it passed throughout
+        the period when a 30-day turn was delivering 34 to 69 days -- OpenTTD runs
+        in real time and was simulating the model's thinking time too.
+        """
+        import datetime
+
+        before = environment.observe()
         report = environment.advance()
         after = environment.observe()["date"]
-        assert after != before
+        elapsed = (
+            datetime.date.fromisoformat(after)
+            - datetime.date.fromisoformat(before["date"])
+        ).days
+        assert elapsed == before["days_per_turn"], (
+            f"asked for {before['days_per_turn']} days and got {elapsed}"
+        )
         assert isinstance(report.done, bool)
+
+    def test_the_clock_does_not_run_between_turns(self, environment):
+        """The gap between turns is where a model thinks, and it can be a minute.
+        If the game runs through it, a slow model is handed more months to earn
+        money in than a fast one.
+        """
+        import time
+
+        before = environment.observe()["date"]
+        time.sleep(12)
+        environment._state = environment._request_state()
+        assert environment.observe()["date"] == before
 
 
 @pytest.fixture(scope="module")
@@ -692,7 +730,7 @@ class TestLiveDelivery:
         )
         try:
             state = environment.reset(_LiveScenario(), 7)
-            terrain = state["map"]["terrain"]
+            terrain = _covered_tiles(state["map"])
             taken: set[tuple[int, int]] = set()
 
             def flat_near(tile):
@@ -702,9 +740,7 @@ class TestLiveDelivery:
                             if max(abs(dx), abs(dy)) != distance:
                                 continue
                             x, y = tile[0] + dx, tile[1] + dy
-                            if not (0 <= y < len(terrain) and 0 <= x < len(terrain[y])):
-                                continue
-                            if terrain[y][x] == "F" and (x, y) not in taken:
+                            if terrain.get((x, y)) == "F" and (x, y) not in taken:
                                 taken.add((x, y))
                                 return [x, y]
                 return None

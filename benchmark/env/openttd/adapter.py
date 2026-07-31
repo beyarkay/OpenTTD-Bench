@@ -59,6 +59,12 @@ GROUND_CHANGING_ACTIONS: frozenset[str] = frozenset(ACTIONS_BY_CATEGORY["infrast
 #: OpenTTD's unmodified radius for every station type.
 DEFAULT_STATION_COVERAGE = 4
 
+#: How long one batch of actions may take. Generous because the work is real:
+#: ConnectRoad runs OpenTTD's road pathfinder, and the longest route measured on
+#: a default map took 54.2 seconds to find and build. A timeout below that turns
+#: a slow success into a failed episode.
+ACTION_TIMEOUT = 300.0
+
 #: The GameScript bridge, installed fresh into every episode's working directory.
 BRIDGE_SOURCE = Path(__file__).resolve().parents[2] / "openttd" / "game" / "openttd_bench"
 
@@ -842,7 +848,13 @@ class OpenTTDEnvironment:
                 + (f"Depots you own: {', '.join(known)}" if known else "You own no depots yet.")
             )
         self._send({"cmd": "actions", "batch": [resolved]})
-        reply = self._collect("results")
+        # Not the default 60s. A single legal action can take most of a minute:
+        # ConnectRoad hands routing to OpenTTD's pathfinder, and a 306-tile route
+        # between two industries on a default map measured 54.2s on a running
+        # server. That left six seconds of headroom, and a 30-turn run duly died
+        # on it -- reported as "the bridge stopped answering", which is a bad
+        # description of the game doing exactly what it was asked to.
+        reply = self._collect("results", timeout=ACTION_TIMEOUT)
         results = reply.get("results") or []
         if not results:
             return ActionOutcome.rejected("the bridge returned no result for this action")
