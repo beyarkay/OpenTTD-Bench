@@ -211,6 +211,14 @@ class OpenTTDEnvironment:
             extra_settings=generator_settings(params),
             admin_password=str(self.options.get("admin_password", "openttd-bench")),
             admin_port=int(self.options.get("admin_port", 3977)),
+            # Both ports are settable so two runs can go at once. Only the admin
+            # port was, so a second run bound the same game port and died on a
+            # launch error that said nothing about the first run.
+            **(
+                {"game_port": int(self.options["game_port"])}
+                if "game_port" in self.options
+                else {}
+            ),
             gamescript_source=BRIDGE_SOURCE,
             gamescript_settings={"company_id": 0, "log_level": 2},
             # Pathfinder.Road and its dependencies, which the bridge imports.
