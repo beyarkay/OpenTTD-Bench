@@ -86,6 +86,7 @@ def _terrain_windows(
     radius: int,
     width: int,
     height: int,
+    names: Sequence[str] = (),
 ) -> list[dict[str, Any]]:
     """One square of ground per place, clipped to the map, without repeats.
 
@@ -93,33 +94,51 @@ def _terrain_windows(
     tile ``[x, y]`` inside it is ``rows[y - origin[1]][x - origin[0]]`` -- the same
     indexing as the full grid, over a smaller area.
 
+    Each carries the names of the places it was drawn around, so an agent looking
+    for the ground beside a particular coal mine can find that square by name
+    rather than by testing eighty origins against a coordinate.
+
     Places cluster: an industry beside a town, three stations in one valley. A box
-    already inside one that has been emitted is dropped, which on a default map
-    removes about a third of them for the cost of comparing corners.
+    already inside one that has been emitted is dropped, and its name is added to
+    the box that covers it.
     """
     if not terrain:
         return []
     boxes: list[tuple[int, int, int, int]] = []
-    for x, y in anchors:
+    labels: list[list[str]] = []
+    for index, (x, y) in enumerate(anchors):
         left = max(0, x - radius)
         top = max(0, y - radius)
         right = min(width, x + radius + 1)
         bottom = min(height, y + radius + 1)
         if right <= left or bottom <= top:
             continue
-        box = (left, top, right, bottom)
-        if any(
-            kept[0] <= left and kept[1] <= top and kept[2] >= right and kept[3] >= bottom
-            for kept in boxes
-        ):
+        name = str(names[index]) if index < len(names) else ""
+        covering = next(
+            (
+                position
+                for position, kept in enumerate(boxes)
+                if kept[0] <= left and kept[1] <= top
+                and kept[2] >= right and kept[3] >= bottom
+            ),
+            None,
+        )
+        if covering is not None:
+            if name and name not in labels[covering]:
+                labels[covering].append(name)
             continue
-        boxes.append(box)
+        boxes.append((left, top, right, bottom))
+        labels.append([name] if name else [])
 
     windows: list[dict[str, Any]] = []
-    for left, top, right, bottom in boxes:
+    for (left, top, right, bottom), around in zip(boxes, labels):
         rows = [terrain[y][left:right] for y in range(top, min(bottom, len(terrain)))]
-        if rows:
-            windows.append({"origin": [left, top], "rows": rows})
+        if not rows:
+            continue
+        window: dict[str, Any] = {"origin": [left, top], "rows": rows}
+        if around:
+            window["around"] = around
+        windows.append(window)
     return windows
 
 
@@ -564,18 +583,23 @@ class OpenTTDEnvironment:
         radius = coverage + 1
 
         anchors: list[tuple[int, int]] = []
+        names: list[str] = []
         for section in ("industries", "towns", "stations", "depots"):
             for entry in state.get(section) or []:
                 tile = entry.get("tile")
-                if isinstance(tile, (list, tuple)) and len(tile) == 2:
-                    anchors.append((int(tile[0]), int(tile[1])))
+                if not (isinstance(tile, (list, tuple)) and len(tile) == 2):
+                    continue
+                anchors.append((int(tile[0]), int(tile[1])))
+                names.append(str(entry.get("name") or f"depot {entry.get('depot_id')}"))
 
         return {
             "width": width,
             "height": height,
             "station_coverage": coverage,
             "terrain_radius": radius,
-            "terrain": _terrain_windows(self._terrain, anchors, radius, width, height),
+            "terrain": _terrain_windows(
+                self._terrain, anchors, radius, width, height, names
+            ),
             "terrain_changes": _terrain_changes(self._terrain_opening, self._terrain),
             "terrain_codes": dict(TERRAIN_CODE_TO_NAME),
         }

@@ -35,8 +35,15 @@ follows the backlog that appears.
 Route value is scored as `production_rate × distance ** 0.75`, which is the shape of
 revenue when a route is production-limited (most are): payment per unit rises with
 haul length while the volume available is fixed by the industry, so the longer haul
-wins. It reads the terrain grid, so it does not propose builds on water, and the
-object lists, so it does not propose builds on top of an industry.
+wins. It reads the ground the observation covers, so it does not propose builds
+on water or on an occupied tile, and the object lists, so it does not propose
+builds on top of an industry.
+
+It used to also check that an L-shaped road between two sites stayed on land. The
+observation no longer carries the ground *between* two places — `ConnectRoad`
+hands that to OpenTTD's pathfinder, which bridges and tunnels as needed — so the
+check went with it, and a route across water is refused by the game rather than
+declined by the baseline.
 
 ## Deliberate limitations
 

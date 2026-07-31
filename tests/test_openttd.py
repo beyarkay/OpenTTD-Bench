@@ -331,7 +331,7 @@ class TestGameScriptSource:
         # builds them rather than from a copy kept here that can drift.
         environment._terrain = environment._terrain_opening = ["FF", "FF"]
         published |= set(environment._map_view({"width": 2, "height": 2}, {}))
-        published |= set(_terrain_windows(["FF", "FF"], [(0, 0)], 1, 2, 2)[0])
+        published |= set(_terrain_windows(["FF", "FF"], [(0, 0)], 1, 2, 2, ["a mine"])[0])
 
         named: set[str] = set()
         for path in (Path(__file__).resolve().parent.parent / "benchmark" / "prompts" / "v1").glob("*.md"):
@@ -401,12 +401,29 @@ class TestTheMapTheAgentSees:
 
     def test_a_place_inside_another_place_is_not_sent_twice(self):
         """Industries cluster beside towns, so the same ground is in range of
-        several of them. Emitting a box already covered by one just spends bytes.
+        several of them. Emitting a box already covered by one just spends bytes --
+        but the place that was dropped still has to be findable by name.
         """
         from benchmark.env.openttd.adapter import _terrain_windows
 
-        windows = _terrain_windows(self._grid(40, 40), [(20, 20), (20, 20)], 4, 40, 40)
+        windows = _terrain_windows(
+            self._grid(40, 40), [(20, 20), (20, 20)], 4, 40, 40, ["a mine", "a town"]
+        )
         assert len(windows) == 1
+        assert windows[0]["around"] == ["a mine", "a town"]
+
+    def test_a_square_says_which_places_it_covers(self):
+        """Eighty-two unlabelled squares make the agent test every origin against
+        a coordinate to find the ground beside one particular coal mine.
+        """
+        from benchmark.env.openttd.adapter import _terrain_windows
+
+        windows = _terrain_windows(
+            self._grid(64, 64), [(10, 10), (50, 50)], 4, 64, 64, ["Dadingworth Forest", "Bindingham"]
+        )
+        assert [window["around"] for window in windows] == [
+            ["Dadingworth Forest"], ["Bindingham"]
+        ]
 
     def test_changes_are_measured_against_the_opening_map(self):
         """Against the previous turn, a station built in month two would vanish

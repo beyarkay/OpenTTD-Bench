@@ -2,8 +2,9 @@
 
 These are the metrics most likely to be misread, so each documents what it counts
 and what it deliberately does not. In particular, a rejected action is not
-automatically a mistake -- the agent cannot see terrain, so probing a tile and
-being told "that is water" is reasonable behaviour. What is measurable is
+automatically a mistake -- the agent sees the ground near the places worth
+serving but not everywhere, so probing a tile and being told "that is water" is
+reasonable behaviour. What is measurable is
 *repeating* a rejection unchanged, which is a failure to use the feedback it was
 given.
 """

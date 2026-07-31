@@ -59,9 +59,11 @@ Miss any one and the route earns nothing.
 # Terrain
 
 `map.terrain` is a list of squares of ground, one around each industry, town,
-station and depot -- everywhere a station could reach something. Each has an
-`origin` of `[x0, y0]` and `rows`, so the class of tile `[x, y]` inside it is
-`rows[y - y0][x - x0]`, decoded via `map.terrain_codes`.
+station and depot -- everywhere a station could reach something. Each names the
+places it covers in `around`, so look up the square for the industry you have in
+mind rather than scanning them all. Each has an `origin` of `[x0, y0]` and `rows`,
+so the class of tile `[x, y]` inside it is `rows[y - y0][x - x0]`, decoded via
+`map.terrain_codes`.
 
 Ground away from all of those is not shown, and you do not need it: a station
 only collects from within `map.station_coverage` tiles of itself, and
