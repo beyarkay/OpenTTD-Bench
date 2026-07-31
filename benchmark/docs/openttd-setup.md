@@ -57,31 +57,28 @@ nothing to *calibrate* -- the headline is OpenTTD's own company value, which
 needs no anchors -- but the scenarios themselves still need running at scale to
 show they discriminate.
 
-## What a scenario can actually ask the generator for
+## The world
 
-Measured against 14.1 rather than read off the setting names, because two of them
-do not do what their names suggest. See `benchmark.env.openttd.worldgen`.
+There is nothing to configure. The benchmark plays the game OpenTTD sets up when
+you click "New Game" and change nothing: 256x256 temperate, starting in 1950,
+normal towns and industries, no competitors, GBP 100,000 of cash against a
+GBP 100,000 loan with a GBP 300,000 limit. The seed is the only thing that
+varies between episodes, exactly as it would be if you clicked the button twice.
 
-| Scenario parameter | OpenTTD setting | Behaviour |
-|---|---|---|
-| `map_width` / `map_height` | `game_creation.map_x` / `map_y` | **Exact**, snapped to the nearest power of two in 64…4096 |
-| `town_count` | `custom_town_number` | **Honoured up to what the map holds** — 4 on 64×64 gives 4; 12 and 40 both give 6 |
-| `water_fraction` | `custom_sea_level` | **Monotonic, not literal** — 6/14/44 gave 36%/42%/67% coverage. It is a sea *level*, not a coverage fraction |
-| `terrain_roughness` | `difficulty.terrain_type` | **Band** — five steps, very flat to alpinist |
-| `industry_count` | `difficulty.industry_density` | **Only none vs some.** `custom_industry_number` does nothing at any value, and densities 1–5 all built the same map (~10 industries on 64×64, roughly one per type) |
-| `max_loan` | `difficulty.max_loan` | **Exact**, in pounds |
-| `competitors` | `difficulty.max_no_competitors` | **Exact** |
-| `competitor_skill` | `difficulty.competitor_speed` | **Band** — five steps |
-| `breakdown_multiplier` | `difficulty.vehicle_breakdowns` | **Band** — none, reduced, normal |
-| `recessions` | `difficulty.economy` | **Boolean** — boom-and-bust on or off; downturns cannot be scheduled by year |
-| `starting_cash`, `starting_loan` | — | **Not honoured.** OpenTTD derives the opening balance from the loan |
-| `base_population` | — | **Not honoured.** Town sizes come from the generator |
-| `industry_closure_rate`, `industry_opening_rate`, `minimum_open_industries` | — | **Not honoured.** OpenTTD runs its own industry lifecycle |
-| `prebuilt`, `prebuild_routes`, `prebuild_orphan_stations` | — | **Not honoured.** No way to seed a network, and the adapter has no build-out phase |
-| `competitor_expansion_rate`, `competitor_start_value` | — | **Not honoured.** OpenTTD's AI has its own difficulty model |
+The harness writes the admin listener, the scripts and the seed into
+`openttd.cfg` and nothing else. There is no world description to get wrong.
 
-Everything in the "not honoured" rows is recorded in the manifest as
-`unhonoured_scenario_params`, so a run states what it asked for and did not get.
+It used to work the other way. Twenty-two scenarios each described a world in
+their own parameters, and a translation module turned those into generator
+settings. Measured against 14.1, two thirds of what they asked for had no
+OpenTTD equivalent and was dropped on the way to the game -- `starting_cash` and
+`starting_loan` were declared by all twenty-two and honoured by none, since
+OpenTTD derives the opening balance from the loan -- and three scenarios
+generated an identical map under different names, because the thing that made a
+"cargo crisis" a crisis was exactly the unsupported industry-churn settings.
+
+A world description the game does not honour describes an experiment nobody ran,
+so the description went and the game decides.
 
 ## The trap that costs an afternoon
 
@@ -199,7 +196,7 @@ export OPENTTD_BINARY=.cache/openttd/openttd-14.1-macos-universal/OpenTTD.app/Co
 
 python -m benchmark run \
   --provider heuristic --model heuristic-v1 --thinking none \
-  --scenario startup_classic --seed 0 --turns 5
+  --scenario default --seed 0 --turns 5
 ```
 
 The binary is found automatically under `.cache/openttd` on both platforms;
@@ -215,7 +212,7 @@ its own work.
 
 ```bash
 python -m benchmark run --config configs/openttd-codex.json
-# [3/5] startup_classic seed 2: resuming from turn 31 of 48 (1952-08-01)
+# [3/5] default seed 2: resuming from turn 31 of 48 (1952-08-01)
 ```
 
 `--no-resume` replays everything from scratch. A checkpoint is also discarded
@@ -229,7 +226,7 @@ of those would stitch two experiments together.
    discriminates between models rather than between maps.
 2. **Prebuilt starting networks.** Five scenarios describe a company that already
    has one, and none of them get it, so they currently test the same thing as
-   `startup_classic`. Now that savegames are known to work, the clean route is to
+   `default`. Now that savegames are known to work, the clean route is to
    build each starting network once through ordinary actions, save it, and ship
    the `.sav` as the scenario's starting state — which also guarantees the start
    is a state the agent itself could have reached.

@@ -27,7 +27,7 @@ comparison.
 
 | Scenario | Family | Notes |
 |---|---|---|
-| `startup_classic` | startup | The reference scenario. £100k, 1950, no infrastructure. Every other scenario is a deliberate variation on it. |
+| `default` | startup | The reference scenario. £100k, 1950, no infrastructure. Every other scenario is a deliberate variation on it. |
 | `startup_lean` | startup | Half the capital. Punishes over-building before revenue exists. |
 | `startup_modern` | startup | 1990 start: modern engines from turn one, isolating route quality from technology timing. |
 | `startup_long_horizon` | startup | 96 turns. Compounding town growth dominates, so early investment that looks wasteful pays off. The clearest test of planning depth. |
@@ -56,7 +56,7 @@ Each scenario ships five default seeds. Multi-seed aggregation is **mandatory** 
 reporting: an aggregate from fewer than three seeds is flagged inline in the report
 and the leaderboard, because a single episode is not a model score.
 
-Seeds mix the scenario id in, so seed 0 of `startup_classic` and seed 0 of
+Seeds mix the scenario id in, so seed 0 of `default` and seed 0 of
 `mountainous` are different worlds. Without that, scenarios sharing map parameters
 would share maps and correlate their results.
 

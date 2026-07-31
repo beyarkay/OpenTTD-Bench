@@ -50,28 +50,30 @@ It is a floor, not a strong opponent:
 
 ## Measured behaviour
 
-**Not yet measured against real OpenTTD.** The numbers previously published here
-were measured against the reference simulator, which has been deleted. They are
-not reproducible and have been removed rather than carried forward: a floor
-measured in a different economy is not a floor.
+**It plays, and no published figure describes the current benchmark.**
 
-What is known about it against OpenTTD 14.1, from short runs during the migration:
+It has completed eight-turn episodes over three seeds against OpenTTD 14.1,
+opening freight routes and hauling cargo on every one — 26 to 155 units a month,
+with company values of £1, £13,513 and £1. Those numbers were measured on a
+64×64 generated world, and the benchmark now plays OpenTTD's default 256×256 new
+game, which is sixteen times the area with four times the industries. A floor
+measured on a different map is not a floor for this one, so they are recorded
+here as history rather than published as a baseline.
 
-- It reads the OpenTTD observation and proposes real routes. Two simulator-era
-  assumptions had to be fixed first — it filtered industries on an `open` flag
-  OpenTTD does not send, so it saw no candidates at all and skipped every turn,
-  and it read production as a bare number where OpenTTD sends a block.
-- OpenTTD rejects some of its builds with `ERR_AREA_NOT_CLEAR`, which is the game
-  telling it that a chosen tile has something on it. Avoiding industry and town
-  tiles fixed the common case; whether its L-shaped roads survive real terrain
-  over a full episode has not been established.
+What the runs did establish, and what carries over:
 
-Until it has played complete episodes over several seeds against OpenTTD, treat it
-as a harness test rather than as a published floor. Reproduce with:
+- It reads the OpenTTD observation and opens real routes that move real cargo.
+- Its weakness is thinness. It opened five routes in eight turns and left 769
+  units of coal stacked at one station; it now reinforces a busy route before
+  opening another, but it still spreads itself further than the traffic warrants.
+- Its rejections are honest ones from the game — `ERR_AREA_NOT_CLEAR` on an
+  occupied tile, `ERR_FLAT_LAND_REQUIRED` on a slope — not harness errors.
+
+Reproduce with:
 
 ```bash
 python -m benchmark run --provider heuristic --model heuristic-v1 \
-  --thinking none --scenario startup_classic --seed 0 --seed 1 --seed 2
+  --thinking none --scenario default --seed 0 --seed 1 --seed 2
 ```
 
 Budget about a minute of wall time per turn: OpenTTD runs in real time, and a turn

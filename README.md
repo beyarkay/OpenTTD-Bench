@@ -33,7 +33,7 @@ scenario set at scale, so its numbers are not yet a cross-model ranking, and
 | | |
 |---|---|
 | Actions | 20 explicit verbs across infrastructure, fleet, finance and admin |
-| Scenarios | 22, spanning startup, recovery, expansion, competition, adverse events, terrain and network stress |
+| The world | Whatever OpenTTD sets up for a new game — 256×256 temperate, 1950, no competitors. The seed is the only thing that varies |
 | Metrics | 140 across twelve categories; the 7 subjective ones are quarantined and reported separately |
 | Providers | Anthropic, OpenAI, OpenRouter, Codex CLI, any OpenAI-compatible local server, plus scripted mock and heuristic baselines |
 | Horizon | 48-96 turns per episode; a turn is one simulated month, so four to eight years of consequences |
@@ -163,7 +163,7 @@ no environment interface. See [architecture.md](benchmark/docs/architecture.md).
 benchmark/
   core/              canonical JSON, deterministic RNG, schema validator
   env/               action registry, observation vocabulary, outcome types
-    openttd/         admin-port codec, process supervision, adapter, worldgen
+    openttd/         admin-port codec, process supervision, adapter
   providers/         Provider ABC, HTTP transport, pricing, six adapters
   prompts/v1/        versioned prompt templates
   benchmark_runner/  config, memory, parsing, validation, artefacts, runner, CLI
