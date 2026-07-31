@@ -223,6 +223,10 @@ class OpenTTDEnvironment:
         #: work, and a resumed episode reports the same set as an unbroken one.
         self._terrain_opening: list[str] = []
         self._terrain_is_stale = False
+        #: The ledger as it read at the end of the previous turn. OpenTTD reports
+        #: income and expenses per quarter, so this is what a turn's own figures
+        #: are counted from.
+        self._quarter_reading: dict[str, Any] | None = None
         #: Set when an accepted action has changed the world since the last state
         #: fetch. The validator re-reads the observation after every accepted
         #: mutating action, so serving a stale one would judge later actions in a
@@ -339,6 +343,7 @@ class OpenTTDEnvironment:
         self._terrain = self._request_terrain()
         self._terrain_opening = list(self._terrain)
         self._terrain_is_stale = False
+        self._remember_flow_baseline()
         return self.observe()
 
     def _ensure_company(self, config: ServerConfig, *, attempts: int = 6) -> None:
@@ -440,6 +445,9 @@ class OpenTTDEnvironment:
             # the world it resumed into and report that the agent had built
             # nothing.
             "opening_terrain": list(self._terrain_opening),
+            # Without this a resumed episode measures its first turn's income and
+            # costs from the start of whatever quarter it resumed into.
+            "flow_baseline": self._quarter_reading,
         }
 
     def restore_turn(self, checkpoint: dict[str, Any]) -> None:
@@ -449,6 +457,9 @@ class OpenTTDEnvironment:
         opening = checkpoint.get("opening_terrain")
         if opening:
             self._terrain_opening = [str(row) for row in opening]
+        baseline = checkpoint.get("flow_baseline")
+        if baseline:
+            self._quarter_reading = dict(baseline)
 
     def close(self) -> None:
         if self._client is not None:
@@ -600,6 +611,58 @@ class OpenTTDEnvironment:
             next_row = int(page.get("y0", 0)) + len(page_rows)
         return [rows[index] for index in sorted(rows)]
 
+    def _flow_this_turn(self, finance: dict[str, Any]) -> tuple[int, int]:
+        """What this turn earned and spent, from figures OpenTTD keeps per quarter.
+
+        ``GetQuarterlyIncome``/``Expenses`` for the current quarter are running
+        totals *since the quarter began*, and a turn is a month. Published as
+        ``revenue_last_turn`` and ``costs_last_turn`` they climbed for three turns
+        and reset on the quarter, so the agent was told a month had cost £1,115
+        when the month cost £374, and the charts drew a sawtooth that was the
+        calendar rather than the company. Every reset in a 30-turn run landed
+        exactly on a calendar quarter.
+
+        The turn's own figure is the change since the last reading. Across a
+        quarter boundary that is the part in the new quarter plus whatever the old
+        one gained after the last reading, which the game also reports
+        (``income_last_quarter`` is the quarter that just closed). Both terms are
+        OpenTTD's own numbers; the only arithmetic here is the subtraction.
+        """
+        # Expenses are negative in OpenTTD's ledger; positive here, so profit is a
+        # subtraction rather than an accidental doubling of the quarter's earnings.
+        income_to_date = int(finance.get("income", 0) or 0)
+        expenses_to_date = abs(int(finance.get("expenses", 0) or 0))
+        month = int(self._date[5:7]) if len(self._date) >= 7 else 1
+        quarter = (self._date[:4], (month - 1) // 3)
+
+        previous = self._quarter_reading
+        if previous is None:
+            turn_income, turn_expenses = income_to_date, expenses_to_date
+        elif list(previous["quarter"]) == list(quarter):
+            turn_income = income_to_date - previous["income"]
+            turn_expenses = expenses_to_date - previous["expenses"]
+        else:
+            closed_income = int(finance.get("income_last_quarter", 0) or 0)
+            closed_expenses = abs(int(finance.get("expenses_last_quarter", 0) or 0))
+            turn_income = income_to_date + (closed_income - previous["income"])
+            turn_expenses = expenses_to_date + (closed_expenses - previous["expenses"])
+        return max(0, turn_income), max(0, turn_expenses)
+
+    def _remember_flow_baseline(self) -> None:
+        """Freeze what the ledger reads now, as the mark the next turn counts from.
+
+        Only ever called when a turn ends. The validator re-reads the observation
+        after every accepted action, so a baseline that moved on each read would
+        report the turn's costs once and zero for the rest of the turn.
+        """
+        finance = (self._state or {}).get("finance") or {}
+        month = int(self._date[5:7]) if len(self._date) >= 7 else 1
+        self._quarter_reading = {
+            "quarter": (self._date[:4], (month - 1) // 3),
+            "income": int(finance.get("income", 0) or 0),
+            "expenses": abs(int(finance.get("expenses", 0) or 0)),
+        }
+
     def _map_view(self, raw_map: dict[str, Any], state: dict[str, Any]) -> dict[str, Any]:
         """The map, as the ground near somewhere worth building plus what changed.
 
@@ -668,10 +731,7 @@ class OpenTTDEnvironment:
         state = self._state
         finance = state.get("finance") or {}
         raw_map = state.get("map") or {}
-        income = int(finance.get("income", 0) or 0)
-        # Negative in OpenTTD's ledger; positive here, so profit is a subtraction
-        # rather than an accidental doubling of the quarter's earnings.
-        expenses = abs(int(finance.get("expenses", 0) or 0))
+        income, expenses = self._flow_this_turn(finance)
 
         return {
             "protocol_version": PROTOCOL_VERSION,
@@ -902,6 +962,11 @@ class OpenTTDEnvironment:
         if self._done:
             return TurnReport(done=True, termination_reason=self._termination_reason)
 
+        # Before the days run, not after: this is the mark the turn about to
+        # happen is measured from. Taken afterwards, the snapshot the runner reads
+        # straight after this call would count from itself and report nothing
+        # earned and nothing spent, every turn.
+        self._remember_flow_baseline()
         self._release_the_clock()
         self._send({"cmd": "advance", "days": self._days_per_turn})
         self._collect("advanced", timeout=300.0)

@@ -65,12 +65,15 @@ class TestColourMeansModel:
         assert set(colours) == {"luna", "terra"}
         assert colours["luna"] != colours["terra"]
 
-    def test_seeds_are_told_apart_without_a_second_colour(self):
-        """Colour already means 'model'. Making it mean 'seed' as well would make
-        it mean neither, so seeds vary the line style instead."""
+    def test_every_episode_of_a_model_is_drawn_identically(self):
+        """Seeds used to vary the line style, which made a plot of six lines read
+        as six different things rather than as two models' worth of spread. The
+        hover names an episode and the legend can hide one; the drawing says only
+        which model it is."""
         html = render_comparison([_episode("luna", 1), _episode("luna", 2)])
-        dashes = {trace["line"]["dash"] for trace in _specs(html)[0]["traces"]}
-        assert len(dashes) == 2, dashes
+        styles = {json.dumps(trace["line"], sort_keys=True)
+                  for trace in _specs(html)[0]["traces"]}
+        assert len(styles) == 1, styles
 
     def test_there_is_one_model_entry_and_one_entry_per_episode(self):
         html = render_comparison(

@@ -45,33 +45,79 @@ MODEL_COLOURS: tuple[str, ...] = (
     "#b5566f",  # rose
 )
 
-#: Seeds of one model share its colour and are told apart by line style, so
-#: colour never has to carry two meanings at once.
-SEED_DASHES: tuple[str, ...] = ("solid", "dash", "dot", "dashdot", "longdash")
 
 #: What to plot, in the order a reader wants it: the headline first, then what
 #: produced it, then what the agent was doing to get there. ``turn`` is the axis.
-PANELS: tuple[tuple[str, str, bool], ...] = (
-    ("company_value", "Company value", True),
-    ("net_worth", "Net worth", True),
-    ("cash", "Cash", True),
-    ("profit", "Profit per turn", True),
-    ("revenue", "Revenue per turn", True),
-    ("costs", "Costs per turn", True),
-    ("loan", "Loan", True),
-    ("units_delivered", "Cargo delivered", False),
-    ("cargo_waiting", "Cargo waiting", False),
-    ("vehicles", "Vehicles", False),
-    ("idle_vehicles", "Idle vehicles", False),
-    ("stations", "Stations", False),
-    ("depots", "Depots", False),
-    ("road_tiles", "Road tiles", False),
-    ("rail_tiles", "Rail tiles", False),
-    ("industries_connected", "Industries connected", False),
-    ("towns_served", "Towns served", False),
-    ("actions_proposed", "Actions proposed", False),
-    ("actions_rejected", "Actions rejected", False),
+#:
+#: Each carries what the number means and which way is good, because most of
+#: these are not self-evident and several are actively misleading without it --
+#: more vehicles is not better, and a company value of £1 is a floor rather than
+#: a collapse. ``want`` is "up", "down" or "" for a quantity that is neither.
+PANELS: tuple[tuple[str, str, bool, str, str], ...] = (
+    ("company_value", "Company value", True, "up",
+     "What OpenTTD says the company is worth, and the benchmark's headline. It "
+     "floors at £1 while debts exceed assets, so an early £1 means 'not yet', "
+     "not 'collapsed'."),
+    ("net_worth", "Net worth", True, "up",
+     "Cash minus loan. Starts negative, because the company opens with a £100k "
+     "loan against £100k cash, and is the figure that actually moves early on."),
+    ("cash", "Cash", True, "",
+     "Money on hand. Neither high nor low is good in itself -- cash doing "
+     "nothing earns nothing -- but running out with no assets ends the episode."),
+    ("profit", "Profit this turn", True, "up",
+     "Revenue minus costs for this turn alone."),
+    ("revenue", "Revenue this turn", True, "up",
+     "Earned this turn by delivering cargo. Payment rises with distance and "
+     "falls the longer cargo spends in transit."),
+    ("costs", "Costs this turn", True, "down",
+     "Spent this turn on running costs, maintenance, loan interest and "
+     "construction. Building shows up here as a spike, which is not a problem."),
+    ("loan", "Loan", True, "down",
+     "Borrowed money outstanding. Interest accrues every turn, so a loan that "
+     "is not buying something which earns more is a straight subtraction."),
+    ("units_delivered", "Cargo delivered", False, "up",
+     "Units of cargo delivered this turn. The clearest sign the network works "
+     "at all: a company with routes but no deliveries has built something "
+     "that does not connect."),
+    ("cargo_waiting", "Cargo waiting", False, "down",
+     "Cargo sitting at stations that nothing has collected. A line that climbs "
+     "and never falls means the fleet cannot keep up with what it has already "
+     "hooked up -- more vehicles, not more stations."),
+    ("vehicles", "Vehicles", False, "",
+     "Vehicles owned. Not a score: each one costs money every turn whether or "
+     "not it is carrying anything."),
+    ("idle_vehicles", "Idle vehicles", False, "down",
+     "Vehicles stopped or in a depot. They still cost their running charge, so "
+     "these are pure loss."),
+    ("stations", "Stations", False, "",
+     "Stations built. Not a score either -- an unserved station collects "
+     "nothing and is charged maintenance."),
+    ("depots", "Depots", False, "",
+     "Depots built. A route needs one to buy and service vehicles; beyond that "
+     "they are cost."),
+    ("road_tiles", "Road tiles", False, "",
+     "Road owned, in tiles. Maintenance scales with it, so more is only better "
+     "if it is carrying something."),
+    ("rail_tiles", "Rail tiles", False, "",
+     "Track owned, in tiles. Same trade as road: it is charged for whether or "
+     "not a train uses it."),
+    ("industries_connected", "Industries connected", False, "up",
+     "Industries inside a station's catchment. Each one is a source of cargo "
+     "the company can actually reach."),
+    ("towns_served", "Towns served", False, "up",
+     "Towns inside a station's catchment. Served towns grow, and growth "
+     "compounds, so this is the slow-burning one."),
+    ("actions_proposed", "Actions proposed", False, "",
+     "How many actions the model asked for this turn. Neither good nor bad: "
+     "a turn spent thinking is not a wasted one."),
+    ("actions_rejected", "Actions rejected", False, "down",
+     "Actions OpenTTD refused. Every rejection is explained back to the model, "
+     "so proposing the same refused action again is a mistake rather than "
+     "exploration."),
 )
+
+#: How a direction reads on the page.
+WANT_LABELS = {"up": "higher is better", "down": "lower is better", "": "neither is better"}
 
 
 def _escape(value: object) -> str:
@@ -239,20 +285,17 @@ def _panel(
     key: str,
     title: str,
     money: bool,
+    want: str,
+    blurb: str,
     episodes: Sequence[EpisodeLine],
     colours: dict[str, str],
 ) -> str:
-    seen_seeds: dict[str, list[int]] = {}
     traces: list[dict[str, Any]] = []
     for episode in episodes:
         values = episode.series.get(key)
         if not values:
             continue
         axis = episode.series.get("turn") or list(range(1, len(values) + 1))
-        seeds = seen_seeds.setdefault(episode.model, [])
-        if episode.seed not in seeds:
-            seeds.append(episode.seed)
-        colour = colours[episode.model]
         traces.append({
             "type": "scatter",
             "mode": "lines",
@@ -260,11 +303,11 @@ def _panel(
             "legendgroup": episode.model,
             "x": axis[: len(values)],
             "y": values,
-            "line": {
-                "color": colour,
-                "width": 2,
-                "dash": SEED_DASHES[seeds.index(episode.seed) % len(SEED_DASHES)],
-            },
+            # Every episode of a model is drawn identically. Seeds were told
+            # apart by dash pattern, which made a plot of six lines read as six
+            # different things rather than as two models' worth of spread. The
+            # hover names the episode, and the legend can hide one.
+            "line": {"color": colours[episode.model], "width": 2},
             "hovertemplate": (
                 "£%{y:,.0f}<extra>%{fullData.name}</extra>" if money
                 else "%{y:,.4~f}<extra>%{fullData.name}</extra>"
@@ -279,7 +322,9 @@ def _panel(
         "margin": {"l": 64, "r": 16, "t": 34, "b": 36},
         "hovermode": "x unified",
         "showlegend": False,
-        "title": {"text": title, "x": 0, "xanchor": "left"},
+        # The heading is HTML above the plot rather than a Plotly title: it has to
+        # carry a sentence of explanation and a direction badge, and a chart title
+        # is one line of unstyled text.
         "xaxis": {"title": {"text": "turn"}, "automargin": True},
         "yaxis": {
             "automargin": True,
@@ -288,7 +333,16 @@ def _panel(
             "rangemode": "normal" if negative else "tozero",
         },
     }
-    return f'<div class="panel">{_plot(traces, layout, height=260)}</div>'
+    badge = (
+        f'<span class="want want-{want or "flat"}">{_escape(WANT_LABELS[want])}</span>'
+    )
+    return (
+        '<div class="panel">'
+        f'<h3 class="panel-title">{_escape(title)} {badge}</h3>'
+        f'<p class="panel-blurb">{_escape(blurb)}</p>'
+        + _plot(traces, layout, height=240)
+        + "</div>"
+    )
 
 
 def _legend(episodes: Sequence[EpisodeLine], colours: dict[str, str]) -> str:
@@ -312,11 +366,11 @@ def _legend(episodes: Sequence[EpisodeLine], colours: dict[str, str]) -> str:
             "<li>"
             f'<button type="button" class="legend-item legend-seed" '
             f'data-trace="{_escape(episode.label)}" aria-pressed="true">'
-            f'<span class="swatch swatch-{_escape(SEED_DASHES[index % len(SEED_DASHES)])}" '
-            f'style="background:{_escape(colour)}"></span>'
+            f'<span class="swatch" style="background:{_escape(colour)}"></span>'
             f"{_escape(episode.scenario_id)} · seed {episode.seed}"
+            f'{" <em>running</em>" if episode.in_flight else ""}'
             "</button></li>"
-            for index, episode in enumerate(mine)
+            for episode in mine
         )
         groups.append(
             '<li class="legend-group">'
@@ -444,7 +498,8 @@ def render_comparison(episodes: Sequence[EpisodeLine]) -> str:
 
     colours = _colours(episodes)
     panels = "".join(
-        _panel(key, title, money, episodes, colours) for key, title, money in PANELS
+        _panel(key, title, money, want, blurb, episodes, colours)
+        for key, title, money, want, blurb in PANELS
     )
     models = len(colours)
     running = sum(1 for episode in episodes if episode.in_flight)
@@ -458,9 +513,9 @@ def render_comparison(episodes: Sequence[EpisodeLine]) -> str:
     body = (
         "<h1>Run comparison</h1>"
         f'<p class="muted">{len(episodes)} episode(s) across {models} model(s). '
-        "One line per episode; episodes of the same model share a colour and are "
-        "told apart by line style. Drag on any plot to zoom, double-click to "
-        "reset.</p>"
+        "One line per episode; every episode of a model is drawn the same, so a "
+        "band of one colour is that model's spread. Hover names an episode; the "
+        "legend hides one. Drag on any plot to zoom, double-click to reset.</p>"
         + still_running
         + _comparability(episodes)
         + _legend(episodes, colours)
@@ -479,7 +534,13 @@ def _document(body: str) -> str:
         + style_tag()
         + "<style>"
         ".panels{display:grid;grid-template-columns:repeat(auto-fit,minmax(340px,1fr));gap:1rem}"
-        ".panel{border:1px solid var(--rule);border-radius:8px;padding:.25rem}"
+        ".panel{border:1px solid var(--rule);border-radius:8px;padding:.6rem .5rem .25rem}"
+        ".panel-title{margin:0 0 .2rem;font-size:.95rem;display:flex;align-items:baseline;gap:.5rem;flex-wrap:wrap}"
+        ".panel-blurb{margin:0 0 .35rem;font-size:.78rem;line-height:1.35;color:var(--text-muted,#6b6560)}"
+        ".want{font-size:.68rem;font-weight:600;letter-spacing:.02em;padding:.1rem .4rem;border-radius:999px;white-space:nowrap;border:1px solid currentColor;opacity:.8}"
+        ".want-up{color:#2e8b6f}"
+        ".want-down{color:#c2483f}"
+        ".want-flat{color:var(--text-muted,#6b6560);opacity:.6}"
         ".legend{list-style:none;padding:0;display:flex;flex-wrap:wrap;"
         "gap:.5rem 1.5rem;margin:1rem 0}"
         ".legend-group{display:flex;flex-direction:column;gap:.15rem}"
@@ -496,12 +557,6 @@ def _document(body: str) -> str:
         "box-shadow:inset 0 0 0 2px currentColor}"
         ".swatch{width:.9rem;height:.9rem;border-radius:3px;display:inline-block;"
         "flex:0 0 auto}"
-        # Seed swatches echo the line style they stand for, so the legend and the
-        # plot agree about which line is which.
-        ".swatch-dash{border-radius:1px;height:.32rem}"
-        ".swatch-dot{border-radius:50%;width:.55rem;height:.55rem;margin:0 .18rem}"
-        ".swatch-dashdot{border-radius:1px;height:.32rem;width:.7rem}"
-        ".swatch-longdash{border-radius:1px;height:.32rem;width:1.1rem}"
         "</style>"
         # In the head, not at the end of the body: each chart emits an inline
         # script that registers itself as the body is parsed, so the registry has

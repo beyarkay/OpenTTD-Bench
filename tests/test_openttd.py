@@ -372,6 +372,78 @@ class TestGameScriptSource:
         assert not any("bindenv" in line for line in code)
 
 
+class TestATurnsMoneyIsTheTurnsMoney:
+    """`revenue_last_turn` and `costs_last_turn` were quarters, not turns.
+
+    OpenTTD keeps income and expenses per quarter as running totals since the
+    quarter began, and a turn is a month. Published under those names they climbed
+    for three turns and reset on the quarter: in a measured 30-turn run every
+    reset landed exactly on a calendar quarter, the agent was told a month had
+    cost £1,115 when the month cost £374, and the chart drew the calendar rather
+    than the company.
+    """
+
+    def _environment(self, date="1950-02-28"):
+        from benchmark.env.openttd.adapter import OpenTTDEnvironment
+
+        environment = OpenTTDEnvironment.__new__(OpenTTDEnvironment)
+        environment._quarter_reading = None
+        environment._date = date
+        environment._state = {}
+        return environment
+
+    def test_the_first_reading_of_an_episode_is_taken_whole(self):
+        environment = self._environment()
+        assert environment._flow_this_turn({"income": 500, "expenses": -200}) == (500, 200)
+
+    def test_a_turn_inside_a_quarter_reports_only_its_own_change(self):
+        environment = self._environment("1950-08-29")
+        environment._quarter_reading = {"quarter": ("1950", 2), "income": 1000, "expenses": 741}
+        income, expenses = environment._flow_this_turn({"income": 1400, "expenses": -1115})
+        assert (income, expenses) == (400, 374)
+
+    def test_a_turn_crossing_a_quarter_keeps_both_halves(self):
+        """The month straddles the boundary: part of it is the tail of the
+        quarter that closed, part is the head of the new one. Dropping either
+        would lose real money from the record."""
+        environment = self._environment("1950-10-28")
+        environment._quarter_reading = {"quarter": ("1950", 2), "income": 900, "expenses": 700}
+        income, expenses = environment._flow_this_turn({
+            "income": 120, "expenses": -353,
+            "income_last_quarter": 1000, "expenses_last_quarter": -800,
+        })
+        # 100 earned before the quarter closed plus 120 after; 100 spent plus 353.
+        assert (income, expenses) == (220, 453)
+
+    def test_reading_the_observation_twice_in_a_turn_gives_the_same_answer(self):
+        """The validator re-reads the observation after every accepted action. A
+        baseline that moved on each read would report the turn's costs once and
+        zero for the rest of the turn."""
+        environment = self._environment("1950-08-29")
+        environment._quarter_reading = {"quarter": ("1950", 2), "income": 1000, "expenses": 741}
+        finance = {"income": 1400, "expenses": -1115}
+        assert environment._flow_this_turn(finance) == environment._flow_this_turn(finance)
+
+    def test_the_baseline_only_moves_when_a_turn_does(self):
+        environment = self._environment("1950-08-29")
+        environment._state = {"finance": {"income": 1400, "expenses": -1115}}
+        environment._remember_flow_baseline()
+        assert environment._quarter_reading == {
+            "quarter": ("1950", 2), "income": 1400, "expenses": 1115
+        }
+
+    def test_a_quarter_that_starts_a_year_is_not_confused_with_last_year_s(self):
+        """Q1 1951 and Q1 1950 are both quarter 0. Comparing only the quarter
+        number would treat a year's turn as a mid-quarter change."""
+        environment = self._environment("1951-01-26")
+        environment._quarter_reading = {"quarter": ("1950", 0), "income": 900, "expenses": 700}
+        income, expenses = environment._flow_this_turn({
+            "income": 50, "expenses": -368,
+            "income_last_quarter": 900, "expenses_last_quarter": -700,
+        })
+        assert (income, expenses) == (50, 368)
+
+
 class TestADepotIsAPlaceNotAnId:
     """`depot_id` held OpenTTD's raw tile index and read like `station_id`.
 
@@ -462,6 +534,9 @@ class TestTheClockOnlyRunsWhenAsked:
         environment._days_per_turn = 30
         environment._state_is_stale = False
         environment._terrain_is_stale = False
+        environment._quarter_reading = None
+        environment._date = "1950-01-31"
+        environment._state = {}
         environment._events = []
         environment._termination_reason = ""
         environment._scenario = type("S", (), {"params": {"turns": 48}})()
