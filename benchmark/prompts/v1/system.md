@@ -65,11 +65,12 @@ is `map.terrain[y][x]`, decoded via `map.terrain_codes`.
   else's building. Nothing can be built on it. `Demolish` may clear it, at a
   cost, if you own it or it is clearable.
 - **WATER** -- cross it with `BuildBridge`, or serve it with a dock.
-- **FLAT** -- the only ground a station or a depot will go on. Put every
-  building on a FLAT tile; the game refuses the rest with
-  `ERR_FLAT_LAND_REQUIRED`.
-- **HILLY**, **MOUNTAIN** -- road and rail cross these, at rising cost, and a
-  tunnel must pass under them. Buildings will not go on them.
+- **FLAT** -- always works. Site stations and depots here.
+- **HILLY** -- road and rail cross it at rising cost, but a station or depot
+  goes on it only when the slope happens to face the right way, and pays for a
+  foundation when it does. `ERR_FLAT_LAND_REQUIRED` means you found a slope that
+  does not; move to a FLAT tile rather than retrying nearby.
+- **MOUNTAIN** -- a tunnel must pass under it. Nothing is built on it.
 
 **To join two places by road, use `ConnectRoad`.** It hands the route to
 OpenTTD's own pathfinder, which goes around obstacles and bridges or tunnels
