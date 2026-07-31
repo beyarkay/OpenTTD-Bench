@@ -37,7 +37,7 @@ these rules, not from bad arithmetic.
 6. **Longer hauls pay more, slow hauls pay less.** Payment rises with distance
    (sub-linearly) and decays once cargo has been in transit past a
    cargo-specific grace period. Perishable cargo punishes slow routes hardest.
-7. **Service quality compounds.** A station's `rating` rises when vehicles call
+7. **Service quality compounds.** A station's `ratings` rise when vehicles call
    often and fall when cargo piles up. Rating affects both how much revenue a
    delivery earns and how much cargo the source bothers to send you. A neglected
    station decays in a self-reinforcing way.

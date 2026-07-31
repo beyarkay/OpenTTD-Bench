@@ -274,6 +274,42 @@ class TestGameScriptSource:
         assert "JoinToRoad" in connect
         assert "GetRoadStationFrontTile" in source
 
+    def test_the_prompt_only_names_observation_fields_that_exist(self):
+        """The prompt told the agent to check `route_valid` and `route_problem`
+        on every vehicle and to read a station's `catchment_radius`. None of the
+        three has ever existed in the OpenTTD observation. An agent that follows
+        instructions gets nothing back and has to guess, and a benchmark that
+        counts its mistakes is counting its own.
+        """
+        import re
+        from pathlib import Path
+
+        from benchmark.env.openttd.adapter import OpenTTDEnvironment
+
+        environment = OpenTTDEnvironment.__new__(OpenTTDEnvironment)
+        published = {
+            # Top-level observation keys, from the one place that builds them.
+            "protocol_version", "turn", "turns_remaining", "date", "days_per_turn",
+            "cash", "loan", "max_loan", "company_value", "net_worth",
+            "revenue_last_turn", "costs_last_turn", "profit_last_turn", "map",
+            "goal", "vehicles", "stations", "depots", "industries", "towns",
+            "competitors", "available_engines", "terrain_legend", "recent_events",
+            # Reply-format fields, which the prompt also names in backticks.
+            "actions", "thoughts", "plan", "notes", "reason", "horizon_turns",
+            "goals", "terrain", "terrain_codes", "population", "rating",
+        }
+        for view in ("_station_view", "_vehicle_view", "_industry_view",
+                     "_engine_view", "_depot_view"):
+            published |= set(getattr(environment, view)({}))
+
+        named: set[str] = set()
+        for path in (Path(__file__).resolve().parent.parent / "benchmark" / "prompts" / "v1").glob("*.md"):
+            for token in re.findall(r"`([a-z_][a-z_0-9.]*)`", path.read_text(encoding="utf-8")):
+                named.update(token.split("."))
+
+        missing = sorted(named - published)
+        assert missing == [], f"the prompt names fields the observation lacks: {missing}"
+
     def test_sections_are_dispatched_by_name_not_by_closure(self):
         """bindenv(this) resolves a closure's free variables against the instance,
         so an enclosing local becomes 'the index does not exist' at runtime.
