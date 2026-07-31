@@ -68,6 +68,17 @@ class TestVocabulary:
         assert cargo_id("FZDR") == "FZDR"
         assert unknown_cargo_labels(["COAL", "FZDR", "OIL_"]) == ["FZDR"]
 
+    def test_every_cargo_the_agent_can_name_translates_back_for_the_game(self):
+        """Actions carry the benchmark's names and the bridge knows only
+        OpenTTD's. Buying a grain lorry was refused with "no cargo called
+        'GRAIN'" -- for a cargo the map was full of, under the game's own name.
+        """
+        from benchmark.env.constants import CARGO_TYPES
+        from benchmark.env.openttd.vocabulary import cargo_label
+
+        for identifier in CARGO_TYPES:
+            assert cargo_id(cargo_label(identifier)) == identifier, identifier
+
     def test_cargo_maps_are_translated_wholesale(self):
         assert cargo_map({"OIL_": 40, "COAL": 10}) == {"OIL": 40, "COAL": 10}
         assert cargo_map(None) == {}

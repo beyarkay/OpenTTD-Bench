@@ -31,9 +31,11 @@ these rules, not from bad arithmetic.
 4. **Cargo must be accepted where you deliver it.** A station's `accepts` list is
    derived from what nearby industries and towns want. Hauling coal to a station
    that accepts nothing pays nothing.
-5. **A vehicle must be able to carry the cargo.** Each engine in
-   `available_engines` lists the one `cargo` it carries. A coal mine needs a coal
-   truck; a general lorry will sit at the mine loading nothing.
+5. **A vehicle must be able to carry the cargo, and so must the stop.** Each
+   engine in `available_engines` lists the one `cargo` it carries: a coal mine
+   needs a coal truck. A bus stop only ever handles passengers and mail, and a
+   truck stop never handles passengers, whatever is parked at it. Build a station
+   whose `kind` matches the cargo, or it collects nothing for ever.
 6. **Longer hauls pay more, slow hauls pay less.** Payment rises with distance
    (sub-linearly) and decays once cargo has been in transit past a
    cargo-specific grace period. Perishable cargo punishes slow routes hardest.

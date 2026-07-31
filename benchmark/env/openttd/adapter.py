@@ -37,6 +37,7 @@ from .vocabulary import (
     MODE_TO_VEHICLE_KIND,
     TERRAIN_CODE_TO_NAME,
     cargo_id,
+    cargo_label,
     cargo_map,
     vehicle_kind,
     vehicle_kind_for_mode,
@@ -633,13 +634,21 @@ class OpenTTDEnvironment:
         depot arrives at the bridge with nothing to act on unless the tile is
         attached here.
         """
-        depot_id = action.get("depot_id")
-        if depot_id is None or "tile" in action:
-            return action
+        resolved = dict(action)
+        # Cargo travels in the benchmark's vocabulary and the bridge only knows
+        # OpenTTD's, so an action naming GRAIN was refused with "no cargo called
+        # 'GRAIN'" -- for a cargo the map was full of, under the game's own name.
+        if "cargo" in resolved:
+            resolved["cargo"] = cargo_label(str(resolved["cargo"]))
+
+        depot_id = resolved.get("depot_id")
+        if depot_id is None or "tile" in resolved:
+            return resolved
         for depot in self.observe().get("depots") or []:
             if depot.get("depot_id") == depot_id:
-                return {**action, "tile": depot.get("tile")}
-        return action
+                resolved["tile"] = depot.get("tile")
+                break
+        return resolved
 
     def apply(self, action: dict[str, Any]) -> ActionOutcome:
         name = action.get("action", "")
@@ -648,7 +657,19 @@ class OpenTTDEnvironment:
                 f"the OpenTTD bridge does not yet implement {name!r}. "
                 f"Implemented: {', '.join(sorted(BRIDGE_ACTIONS))}"
             )
-        self._send({"cmd": "actions", "batch": [self._resolve_ids(action)]})
+        resolved = self._resolve_ids(action)
+        # A depot id that matches nothing reaches the bridge as no tile at all,
+        # and the game refuses it with a bare ERR_UNKNOWN -- which tells the agent
+        # nothing about the one thing that was wrong.
+        if resolved.get("depot_id") is not None and "tile" not in resolved:
+            known = [
+                str(depot.get("depot_id")) for depot in self.observe().get("depots") or []
+            ]
+            return ActionOutcome.rejected(
+                f"there is no depot with id {resolved['depot_id']}. "
+                + (f"Depots you own: {', '.join(known)}" if known else "You own no depots yet.")
+            )
+        self._send({"cmd": "actions", "batch": [resolved]})
         reply = self._collect("results")
         results = reply.get("results") or []
         if not results:

@@ -99,6 +99,25 @@ def vehicle_kind_for_mode(mode: str, cargo: str) -> str:
     return MODE_TO_VEHICLE_KIND.get(mode, "TRUCK")
 
 
+#: The reverse map, for actions travelling the other way. Built from the forward
+#: one so the two cannot drift apart.
+CARGO_ID_TO_LABEL: dict[str, str] = {
+    identifier: label for label, identifier in CARGO_LABEL_TO_ID.items()
+}
+
+
+def cargo_label(identifier: str) -> str:
+    """The OpenTTD label for a benchmark cargo identifier.
+
+    Actions carry the benchmark's names, and the bridge only knows OpenTTD's, so
+    an action naming GRAIN was refused with "no cargo called 'GRAIN'" -- correct,
+    and useless, because GRAI is the same cargo under the name the game happens
+    to use. Translation belongs on this seam, like every other name.
+    """
+    cleaned = str(identifier).strip()
+    return CARGO_ID_TO_LABEL.get(cleaned, cleaned)
+
+
 def unknown_cargo_labels(labels: list[str]) -> list[str]:
     """Labels this build reported that the benchmark has no identifier for.
 
