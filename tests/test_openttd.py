@@ -126,6 +126,16 @@ class TestConfiguration:
             assert "[version]" in text, name
             assert f"ini_version = {CONFIG_INI_VERSION}" in text, name
 
+    def test_construction_is_allowed_while_the_clock_is_held(self, tmp_path):
+        """The harness pauses the game while the model thinks. OpenTTD refuses
+        construction below command_pause_level 3, so without this every action the
+        agent takes during its own turn would come back refused.
+        """
+        config = ServerConfig(binary="/nonexistent", work_dir=tmp_path / "work")
+        OpenTTDServer(config).write_config()
+        text = (tmp_path / "work" / "openttd.cfg").read_text(encoding="utf-8")
+        assert "command_pause_level = 3" in text
+
     def test_the_game_script_is_selected_by_name(self, tmp_path):
         """Copying the script into game/ only makes it available; this makes it run."""
         config = ServerConfig(
@@ -353,6 +363,60 @@ class TestGameScriptSource:
             if not line.strip().startswith(("*", "/*", "//"))
         ]
         assert not any("bindenv" in line for line in code)
+
+
+class TestTheClockOnlyRunsWhenAsked:
+    """A turn is meant to be thirty simulated days. It was not.
+
+    OpenTTD runs in real time and does not stop while a model is thinking, so a
+    turn was thirty days plus however long inference took: measured at 34 to 69
+    days across three recorded runs, mean 43. A slow model was handed more months
+    to earn money in than a fast one, in the one number the benchmark reports.
+    """
+
+    class _RecordingClient:
+        def __init__(self):
+            self.commands = []
+
+        def rcon(self, command, **_):
+            self.commands.append(command)
+            return []
+
+    def _environment(self):
+        from benchmark.env.openttd.adapter import OpenTTDEnvironment
+
+        environment = OpenTTDEnvironment.__new__(OpenTTDEnvironment)
+        environment._client = self._RecordingClient()
+        return environment
+
+    def test_holding_and_releasing_are_the_game_s_own_commands(self):
+        environment = self._environment()
+        environment._hold_the_clock()
+        environment._release_the_clock()
+        assert environment._client.commands == ["pause", "unpause"]
+
+    def test_time_is_released_only_around_the_advance(self):
+        """If the clock were released before the model was asked, or left running
+        after the days had passed, the bug would be exactly as it was.
+        """
+        environment = self._environment()
+        sent = []
+        environment._send = lambda command: sent.append(command)
+        environment._collect = lambda expected, **_: {}
+        environment._request_state = lambda: {}
+        environment._done = False
+        environment._turn = 0
+        environment._days_per_turn = 30
+        environment._state_is_stale = False
+        environment._terrain_is_stale = False
+        environment._events = []
+        environment._termination_reason = ""
+        environment._scenario = type("S", (), {"params": {"turns": 48}})()
+
+        environment.advance()
+
+        assert environment._client.commands == ["unpause", "pause"]
+        assert sent == [{"cmd": "advance", "days": 30}]
 
 
 class TestTheMapTheAgentSees:

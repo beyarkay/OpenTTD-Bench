@@ -47,6 +47,22 @@ Two levers were tested and neither works:
   the reachability are mutually exclusive. It is a benchmarking mode that skips
   the network loop, not a fast-forward.
 
+Running in real time has a second consequence, which is a correctness problem
+rather than a speed one: **the server does not stop while the model is thinking.**
+A turn that asked for 30 days delivered 34 to 69 of them, mean 43 across three
+recorded runs, because inference latency was being simulated too — so a slow
+model was handed more months to earn money in than a fast one, directly inflating
+the company value the benchmark reports.
+
+The harness now holds the clock between turns, over the admin port's `rcon`, and
+releases it only for the advance itself. Two facts make that workable, both
+verified against 14.1 rather than assumed: a GameScript keeps running while the
+game is paused, so the bridge still answers state requests and still executes
+actions; and the seat AI does *not*, which is why the clock is only held once the
+company exists. It needs `construction.command_pause_level = 3` — the one game
+setting the harness writes — because OpenTTD otherwise refuses construction while
+paused, which would refuse every action an agent takes.
+
 What remains available: running episodes for different seeds in parallel on
 separate ports and working directories, which does nothing for a single episode
 but is most of the win for a multi-seed run.

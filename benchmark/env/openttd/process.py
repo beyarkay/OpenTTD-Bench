@@ -152,6 +152,15 @@ class OpenTTDServer:
             # The seed, and nothing else about the world. Every other generator
             # setting is left at OpenTTD's own default.
             "game_creation": {"generation_seed": self.config.seed},
+            # The one game setting the harness changes, and it exists only because
+            # OpenTTD runs in real time. The clock is stopped while the model
+            # thinks -- otherwise a turn is thirty days plus however long inference
+            # took, measured at 34 to 69 days across three runs, and a slow model
+            # is handed more months to earn money in than a fast one. OpenTTD
+            # refuses construction while paused below level 3 ("all commands"),
+            # which would refuse every action the agent takes. It changes nothing
+            # about a game that is running.
+            "construction": {"command_pause_level": 3},
             "gui": {"autosave": "off"},
             # A GameScript only runs if it is *selected*, and selection lives here
             # rather than in any command-line flag. Copying the script into game/

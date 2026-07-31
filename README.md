@@ -43,6 +43,12 @@ minute per turn — and no way around that survived testing (`-v null:ticks=N` r
 uncapped but never opens the admin port). Budget accordingly: an episode is
 comparable to the wall time of a long build.
 
+Real time also means the game does not stop while a model is thinking, and it
+used not to: a turn that asked for 30 days delivered 34 to 69, so a slow model was
+handed more months to earn money in than a fast one. The harness now **holds the
+clock between turns** and releases it only for the advance, which is why a turn is
+a month rather than a month plus one inference.
+
 The full metric catalogue, action reference and scenario list are generated from the
 code into [`benchmark/docs/`](benchmark/docs/) — see [metrics.md](benchmark/docs/metrics.md),
 [protocol.md](benchmark/docs/protocol.md) and [scenarios.md](benchmark/docs/scenarios.md).

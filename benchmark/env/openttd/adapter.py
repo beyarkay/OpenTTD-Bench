@@ -316,11 +316,19 @@ class OpenTTDEnvironment:
         self._client.connect()
         self._client.subscribe(UpdateType.GAMESCRIPT, UpdateFrequency.AUTOMATIC)
         self._client.subscribe(UpdateType.COMPANY_ECONOMY, UpdateFrequency.MONTHLY)
+        # A savegame written mid-episode was written while the clock was held, and
+        # loads that way. Nothing below would ever finish in a paused game.
+        self._release_the_clock()
         self._ensure_company(config)
 
         # The bridge announces itself once loaded; without that the first state
         # request would race the script's startup.
         self._await_bridge()
+        # Before the first read, not after it: the opening terrain scan alone takes
+        # six seconds, and every second of it is three days the agent is never told
+        # about. The company already exists by now, so the seat AI -- which does
+        # not run while paused -- has done its job.
+        self._hold_the_clock()
         self._state = self._request_state()
         self._terrain = self._request_terrain()
         self._terrain_opening = list(self._terrain)
@@ -457,6 +465,34 @@ class OpenTTDEnvironment:
             "world": "openttd-default",
             "bridge_digest": bridge_digest(),
         }
+
+    # ==================================================================
+    # The clock
+    # ==================================================================
+
+    def _hold_the_clock(self) -> None:
+        """Stop simulated time until the harness asks for more of it.
+
+        OpenTTD runs in real time, so without this a turn is thirty days plus
+        however long the model took to reply -- measured across three runs at 34
+        to 69 days for a turn that asked for 30. A slow model is handed more
+        months to earn money in than a fast one, which lands squarely in the one
+        number the benchmark reports.
+
+        A GameScript keeps running while the game is paused, which is what makes
+        this workable: the bridge still answers state requests and still executes
+        actions. The seat AI does *not*, which is why the clock is only held once
+        the company exists.
+        """
+        self._set_pause(True)
+
+    def _release_the_clock(self) -> None:
+        self._set_pause(False)
+
+    def _set_pause(self, paused: bool) -> None:
+        if self._client is None:
+            return
+        self._client.rcon("pause" if paused else "unpause")
 
     # ==================================================================
     # Bridge conversation
@@ -840,8 +876,10 @@ class OpenTTDEnvironment:
         if self._done:
             return TurnReport(done=True, termination_reason=self._termination_reason)
 
+        self._release_the_clock()
         self._send({"cmd": "advance", "days": self._days_per_turn})
         self._collect("advanced", timeout=300.0)
+        self._hold_the_clock()
         self._turn += 1
         self._state = self._request_state()
         self._state_is_stale = False
