@@ -273,6 +273,20 @@ class TestGameScriptSource:
         missing = [name for name in ORDER_FLAGS if name != "LOAD_ANY" and name not in flags]
         assert missing == [], f"order flags the bridge ignores: {missing}"
 
+    def test_a_road_building_faces_a_side_road_can_reach(self):
+        """A depot on a slope goes up happily and can then be impossible to
+        connect, because the road into it would slope the wrong way. That is a
+        depot with no way out, reported as a success: it cost one model six
+        trucks and an entire episode. The side is now chosen by testing the road
+        first, and refused outright when no side works."""
+        source = self.source
+        assert "function OpenTTDBenchBridge::RoadFacingTile" in source
+        assert "GSTestMode" in source[source.index("RoadFacingTile"):]
+        for function in ("BuildStationOfKind", "BuildDepotOfMode"):
+            body = source[source.index(f"function OpenTTDBenchBridge::{function}"):]
+            body = body[: body.index("\n}")]
+            assert "RoadFacingTile" in body, function
+
     def test_road_routing_goes_via_the_tile_vehicles_drive_on(self):
         """The pathfinder cannot lay road out of a bay truck stop, so asked to
         join two stops it reported that no route existed -- every time. That one

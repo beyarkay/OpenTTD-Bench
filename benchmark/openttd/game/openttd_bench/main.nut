@@ -1143,7 +1143,14 @@ function OpenTTDBenchBridge::BuildStationOfKind(kind, action) {
     local tile = TileOf(TileField(action));
     if (kind == "TRUCK" || kind == "BUS") {
         local stop_type = (kind == "BUS") ? GSRoad.ROADVEHTYPE_BUS : GSRoad.ROADVEHTYPE_TRUCK;
-        local front = ("towards" in action) ? TileOf(action.towards) : NeighbourTile(tile);
+        local front = ("towards" in action)
+            ? TileOf(action.towards)
+            : RoadFacingTile(tile);
+        if (front == null) {
+            return Result(false, "no side of " + TileText(tile) +
+                          " can take a road, so nothing could ever drive into a stop " +
+                          "there; the ground slopes the wrong way on all four", "null");
+        }
         local ok = GSRoad.BuildRoadStation(tile, front, stop_type, GSStation.STATION_NEW);
         return Result(ok, "", CreatedStation(tile, ok));
     }
@@ -1225,7 +1232,15 @@ function OpenTTDBenchBridge::DepotMode(action) {
 
 function OpenTTDBenchBridge::BuildDepotOfMode(mode, action) {
     local tile = TileOf(TileField(action));
-    local front = ("towards" in action) ? TileOf(action.towards) : NeighbourTile(tile);
+    local front = ("towards" in action) ? TileOf(action.towards) : null;
+    if (front == null) {
+        front = (mode == "ROAD") ? RoadFacingTile(tile) : NeighbourTile(tile);
+    }
+    if (front == null) {
+        return Result(false, "no side of " + TileText(tile) + " can take a road, so " +
+                      "nothing could ever drive out of a depot there; the ground " +
+                      "slopes the wrong way on all four", "null");
+    }
     local ok = false;
     if (mode == "ROAD") ok = GSRoad.BuildRoadDepot(tile, front);
     else if (mode == "RAIL") ok = GSRail.BuildRailDepot(tile, front);
@@ -1375,6 +1390,42 @@ function OpenTTDBenchBridge::MidpointTile(from_pair, to_pair) {
     return GSMap.GetTileIndex(
         (from_pair[0] + to_pair[0]) / 2,
         (from_pair[1] + to_pair[1]) / 2);
+}
+
+/* The side a road stop or road depot should face: one that road can actually be
+ * laid from, into this tile. Returns null when no side can.
+ *
+ * A stop or depot is only usable from the side it faces, and a slope between the
+ * two tiles can make that road impossible while the building itself still goes
+ * up. That leaves a depot with no way out -- built, paid for, and reported as a
+ * success. It cost a model six trucks and an entire episode: it bought them,
+ * they sat in the depot, and by the time it worked out why there were two turns
+ * left. Testing the road first turns that into an honest refusal.
+ *
+ * The test runs before the building exists, so it asks whether road can run
+ * between the two tiles, which is the same slope constraint the connection
+ * later has to satisfy. */
+function OpenTTDBenchBridge::RoadFacingTile(tile) {
+    local x = GSMap.GetTileX(tile);
+    local y = GSMap.GetTileY(tile);
+    local candidates = [
+        GSMap.GetTileIndex(x + 1, y),
+        GSMap.GetTileIndex(x - 1, y),
+        GSMap.GetTileIndex(x, y + 1),
+        GSMap.GetTileIndex(x, y - 1)
+    ];
+
+    local test = GSTestMode();
+    local usable = null;
+    foreach (candidate in candidates) {
+        if (!GSMap.IsValidTile(candidate)) continue;
+        if (!GSRoad.BuildRoad(candidate, tile)) continue;
+        /* An existing road wins: the stop is then already on the network. */
+        if (GSRoad.IsRoadTile(candidate)) { test = null; return candidate; }
+        if (usable == null) usable = candidate;
+    }
+    test = null;
+    return usable;
 }
 
 function OpenTTDBenchBridge::NeighbourTile(tile) {
