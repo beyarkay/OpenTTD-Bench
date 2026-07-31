@@ -16,14 +16,21 @@ both structural:
 
 Priority order, re-evaluated every turn:
 
-1. **Repair** — a vehicle whose route is broken is worth more than a new one, so
-   missing track between consecutive stops is built first.
-2. **Exploit** — staff a connected station pair that no vehicle serves. Purchases are
-   sized to the cargo actually waiting, not to a flat guess.
+1. **Repair** — a vehicle that is running but has not moved and has earned
+   nothing has a route that does not work, so that gets rebuilt before anything
+   new is bought.
+2. **Exploit** — staff a station pair nothing serves. A pair is recognised by
+   what is in range of each end: a producer beside one and a consumer of the same
+   cargo beside the other, since that is the only reason it builds a pair.
 3. **Expand** — connect the best unserved producer/consumer pair, budgeting for the
    vehicles as well as the concrete.
 4. **Finance** — borrow only when a concrete purchase is blocked; repay when cash is
    comfortable, so interest is not paid for nothing.
+
+The first vehicle on a route is bought before any cargo is waiting, deliberately.
+An industry sends nothing to a station until a vehicle has called there to load,
+so holding out for waiting cargo first is a deadlock. After that, fleet size
+follows the backlog that appears.
 
 Route value is scored as `production_rate × distance ** 0.75`, which is the shape of
 revenue when a route is production-limited (most are): payment per unit rises with
@@ -35,8 +42,9 @@ object lists, so it does not propose builds on top of an industry.
 
 It is a floor, not a strong opponent:
 
-- Road and truck only. It never uses rail, ships, aircraft, bridges or tunnels.
-- No network topology planning; every route is an independent L-shaped road.
+- Road and truck only. It never uses rail, ships or aircraft directly, though
+  `ConnectRoad` will bridge and tunnel on its behalf where the ground demands it.
+- No network topology planning; every route is independent.
 - No reaction to competitors, closures, recessions or engine generations.
 - No use of `TRANSFER` or multi-leg routing.
 

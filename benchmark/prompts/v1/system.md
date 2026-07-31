@@ -65,9 +65,11 @@ is `map.terrain[y][x]`, decoded via `map.terrain_codes`.
   else's building. Nothing can be built on it. `Demolish` may clear it, at a
   cost, if you own it or it is clearable.
 - **WATER** -- cross it with `BuildBridge`, or serve it with a dock.
-- **FLAT** -- cheapest to build on.
-- **HILLY**, **MOUNTAIN** -- buildable, progressively more expensive, and a
-  tunnel must pass under hilly or mountainous ground.
+- **FLAT** -- the only ground a station or a depot will go on. Put every
+  building on a FLAT tile; the game refuses the rest with
+  `ERR_FLAT_LAND_REQUIRED`.
+- **HILLY**, **MOUNTAIN** -- road and rail cross these, at rising cost, and a
+  tunnel must pass under them. Buildings will not go on them.
 
 **To join two places by road, use `ConnectRoad`.** It hands the route to
 OpenTTD's own pathfinder, which goes around obstacles and bridges or tunnels
