@@ -291,11 +291,17 @@ class HeuristicProvider(Provider):
         out for waiting cargo first is a deadlock -- which is exactly what the
         previous version did, and why the baseline never bought a single vehicle.
         """
-        served = {
-            order["station_id"]
-            for vehicle in state.get("vehicles", [])
-            for order in (vehicle.get("orders") or [])
-        }
+        # How many vehicles already call at each station, rather than merely
+        # whether any does. Treating one truck as "served" left 769 units of coal
+        # stacked at a station behind two vehicles while the baseline went off and
+        # opened a fifth route.
+        serving: dict[int, int] = {}
+        for vehicle in state.get("vehicles", []):
+            for station_id in {
+                order["station_id"] for order in (vehicle.get("orders") or [])
+            }:
+                serving[station_id] = serving.get(station_id, 0) + 1
+
         depots = [depot for depot in state.get("depots", []) if depot.get("kind") == "TRUCK"]
         stations = [
             station
@@ -336,9 +342,13 @@ class HeuristicProvider(Provider):
             for station in stations
         }
 
-        for load in stations:
-            if load["station_id"] in served:
-                continue
+        # Worst backlog first, so the station drowning in cargo is reinforced
+        # before an untouched one is opened.
+        def backlog(station: dict[str, Any]) -> int:
+            return sum(int(amount) for amount in (station.get("waiting") or {}).values())
+
+        for load in sorted(stations, key=lambda s: -backlog(s)):
+            running = serving.get(load["station_id"], 0)
             for drop in stations:
                 if drop["station_id"] == load["station_id"]:
                     continue
@@ -350,15 +360,18 @@ class HeuristicProvider(Provider):
                 if engine is None:
                     continue
 
+                # One vehicle to open the route, then as many more as the backlog
+                # OpenTTD reports warrants, less those already running it.
+                waiting = int((load.get("waiting") or {}).get(cargo, 0))
+                warranted = max(1, waiting // max(1, int(engine["capacity"])))
+                wanted = min(self.VEHICLES_PER_ROUTE, warranted) - running
+                if wanted < 1:
+                    continue
+
                 affordable = int(budget // max(1, engine["cost"]))
                 if affordable < 1:
                     return self._borrow(state, engine["cost"]), "Borrowing to buy a first vehicle."
-                # One vehicle to open the route, then scale to the backlog it
-                # uncovers. Buying a full complement against a station that has
-                # never been served is buying running cost, not capacity.
-                waiting = int((load.get("waiting") or {}).get(cargo, 0))
-                warranted = max(1, waiting // max(1, int(engine["capacity"])))
-                count = max(1, min(self.VEHICLES_PER_ROUTE, warranted, affordable))
+                count = max(1, min(wanted, affordable))
                 depot = min(depots, key=lambda d: _distance(d["tile"], load["tile"]))
                 return (
                     [
