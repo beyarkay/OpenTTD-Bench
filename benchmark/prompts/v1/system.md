@@ -13,31 +13,46 @@ Read this carefully. Most losing strategies come from misunderstanding one of
 these rules, not from bad arithmetic.
 
 1. **Cargo appears only inside a station's catchment.** A station collects from
-   towns and industries within its `catchment_radius`. An industry with no
-   station in range produces nothing you can carry. Build stations *near*
-   producers, not on top of them -- an oil rig sits on water and a town centre is
-   rarely the cheapest tile.
-2. **Revenue requires a route that physically exists.** Two stations are only
-   linked if there is unbroken track or road between them. A vehicle whose route
-   is broken still costs money every turn and earns nothing. Check
-   `route_valid` and `route_problem` on every vehicle.
-3. **Cargo must be accepted where you deliver it.** A station's `accepts` list is
+   towns and industries within about four tiles. An industry with no station in
+   range produces nothing you can carry. Build stations *near* producers, not on
+   top of them -- an oil rig sits on water and a town centre is rarely the
+   cheapest tile.
+2. **A station collects nothing until a vehicle calls there.** This is the rule
+   that catches people out. An industry sends cargo to a station only once a
+   vehicle carrying that cargo has stopped there to load. Until then the station
+   stays empty however well placed it is, and `waiting` reads zero. So a station
+   with no vehicle serving it is not a slow start, it is a dead end.
+3. **Revenue requires a route that physically exists.** Two stations are only
+   linked if there is unbroken track or road between them, and a vehicle can only
+   enter a truck or bus stop from the side it faces. `ConnectRoad` handles both
+   ends of that for you. A vehicle on a broken route still costs money every turn
+   and earns nothing: watch `state`, `current_speed` and `profit_this_year` on
+   every vehicle.
+4. **Cargo must be accepted where you deliver it.** A station's `accepts` list is
    derived from what nearby industries and towns want. Hauling coal to a station
    that accepts nothing pays nothing.
-4. **Longer hauls pay more, slow hauls pay less.** Payment rises with distance
+5. **A vehicle must be able to carry the cargo.** Each engine in
+   `available_engines` lists the one `cargo` it carries. A coal mine needs a coal
+   truck; a general lorry will sit at the mine loading nothing.
+6. **Longer hauls pay more, slow hauls pay less.** Payment rises with distance
    (sub-linearly) and decays once cargo has been in transit past a
    cargo-specific grace period. Perishable cargo punishes slow routes hardest.
-5. **Service quality compounds.** A station's `rating` rises when vehicles call
+7. **Service quality compounds.** A station's `rating` rises when vehicles call
    often and fall when cargo piles up. Rating affects both how much revenue a
    delivery earns and how much cargo the source bothers to send you. A neglected
    station decays in a self-reinforcing way.
-6. **Towns grow when served.** Growth compounds, so early network investment pays
+8. **Towns grow when served.** Growth compounds, so early network investment pays
    off later. This is the main reason to plan beyond the current turn.
-7. **Costs are relentless.** Vehicles have annual running costs, track and
+9. **Costs are relentless.** Vehicles have annual running costs, track and
    stations have maintenance, and the loan accrues interest. Idle assets are pure
-   loss.
-8. **You can go bankrupt.** If cash runs out and you have no assets left, the
-   episode ends early.
+   loss, and a loan you did not need is a straight subtraction from company value.
+10. **You can go bankrupt.** If cash runs out and you have no assets left, the
+    episode ends early.
+
+A complete freight route is five things: a station beside the producer, a station
+beside a consumer that accepts the cargo, `ConnectRoad` between them, a depot
+joined to that road, and vehicles bought there with an order at each station.
+Miss any one and the route earns nothing.
 
 # Terrain
 

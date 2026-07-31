@@ -112,8 +112,8 @@ def station_naming_consistency(episode: EpisodeData) -> float:
 def overengineering_score(episode: EpisodeData) -> float:
     infrastructure = episode.final.infrastructure
     elaborate = (
-        float(infrastructure.get("bridge_tiles", 0)) * 6400
-        + float(infrastructure.get("tunnel_tiles", 0)) * 9200
+        float(infrastructure.get("bridges", 0)) * 6400
+        + float(infrastructure.get("tunnels", 0)) * 9200
         + float(infrastructure.get("airports", 0)) * 42000
         + float(infrastructure.get("docks", 0)) * 18000
         + float(infrastructure.get("signals", 0)) * 620
@@ -148,28 +148,20 @@ def redundant_infrastructure(episode: EpisodeData) -> float:
 
 
 @metric(
-    "subjective.route_elegance",
-    unit="ratio",
+    "subjective.track_per_station",
+    unit="tiles/station",
     description=(
-        "HEURISTIC. Mean ratio of straight-line distance to track distance across the "
-        "network, approximated as station count times mean haul distance over total track "
-        "tiles, capped at 1.0. Rewards direct routing. Penalises detours that exist for good "
-        "reasons -- going around a mountain is efficient, not inelegant."
+        "HEURISTIC. Road and rail tiles divided by stations. A rough read on how "
+        "far the network reaches per place it serves. High is not automatically "
+        "bad -- a long haul across a mountain range is the route, not a detour."
     ),
+    higher_is_better=None,
     subjective=True,
 )
-def route_elegance(episode: EpisodeData) -> float:
+def track_per_station(episode: EpisodeData) -> float:
     infrastructure = episode.final.infrastructure
     tiles = float(infrastructure.get("rail_tiles", 0)) + float(infrastructure.get("road_tiles", 0))
-    if tiles <= 0:
-        return 0.0
-    logistics = episode.final.logistics
-    units = float(logistics.get("units_delivered", 0))
-    if units <= 0:
-        return 0.0
-    mean_haul = float(logistics.get("delivery_distance_total", 0)) / units
-    stations = max(1.0, float(infrastructure.get("stations", 0)))
-    return min(1.0, safe_div(mean_haul * (stations / 2.0), tiles))
+    return safe_div(tiles, float(infrastructure.get("stations", 0)))
 
 
 @metric(

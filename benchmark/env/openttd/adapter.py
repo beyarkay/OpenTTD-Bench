@@ -54,6 +54,44 @@ TERRAIN_PAGE_ROWS = 24
 #: The GameScript bridge, installed fresh into every episode's working directory.
 BRIDGE_SOURCE = Path(__file__).resolve().parents[2] / "openttd" / "game" / "openttd_bench"
 
+#: GSOrder.OF_TRANSFER, as it arrives in a vehicle's reported order flags.
+ORDER_FLAG_TRANSFER = 1 << 3
+
+#: GSVehicle.VehicleState, named. BROKEN and CRASHED are why a route that looked
+#: right stops earning, and the agent has no other way to see either.
+VEHICLE_STATES: dict[int, str] = {
+    0: "RUNNING",
+    1: "STOPPED",
+    2: "IN_DEPOT",
+    3: "AT_STATION",
+    4: "BROKEN",
+    5: "CRASHED",
+    255: "INVALID",
+}
+
+
+def _count_components(nodes: list[int], edges: list[tuple[int, int]]) -> int:
+    """Disjoint groups of stations, where a vehicle's route joins the stops it calls at.
+
+    A station nothing calls at is its own component, which is the intent: five
+    unconnected stations are five fragments, not one network.
+    """
+    parent = {node: node for node in nodes}
+
+    def find(node: int) -> int:
+        while parent.get(node, node) != node:
+            parent[node] = parent[parent[node]]
+            node = parent[node]
+        return node
+
+    for left, right in edges:
+        if left not in parent or right not in parent:
+            continue
+        a, b = find(left), find(right)
+        if a != b:
+            parent[a] = b
+    return len({find(node) for node in parent})
+
 
 def bridge_digest() -> str:
     """A hash of the GameScript bridge's source.
@@ -114,6 +152,9 @@ class OpenTTDEnvironment:
         #: Scenario parameters OpenTTD cannot honour, surfaced in ``version_info``
         #: so a run records what it was asked for but did not get.
         self._unsupported_params: list[str] = []
+        #: Bridges and tunnels built this episode. OpenTTD exposes no count of
+        #: either, so they are tallied from the actions that built them.
+        self._structures_built: dict[str, int] = {"bridges": 0, "tunnels": 0}
 
     # ==================================================================
     # Lifecycle
@@ -446,7 +487,9 @@ class OpenTTDEnvironment:
         finance = state.get("finance") or {}
         raw_map = state.get("map") or {}
         income = int(finance.get("income", 0) or 0)
-        expenses = int(finance.get("expenses", 0) or 0)
+        # Negative in OpenTTD's ledger; positive here, so profit is a subtraction
+        # rather than an accidental doubling of the quarter's earnings.
+        expenses = abs(int(finance.get("expenses", 0) or 0))
 
         return {
             "protocol_version": PROTOCOL_VERSION,
@@ -498,6 +541,9 @@ class OpenTTDEnvironment:
             "profit_last_year": vehicle.get("profit_last_year"),
             "in_depot": bool(vehicle.get("in_depot")),
             "stopped": bool(vehicle.get("stopped")),
+            # Not `or 255`: RUNNING is 0, and a falsy zero would report every
+            # moving vehicle as INVALID.
+            "state": VEHICLE_STATES.get(int(vehicle.get("state", 255)), "UNKNOWN"),
             "cargo": cargo,
             "orders": vehicle.get("orders") or [],
         }
@@ -608,6 +654,12 @@ class OpenTTDEnvironment:
             if name != "SkipTurn":
                 self._state_is_stale = True
             created = first.get("created") or {}
+            self._structures_built["bridges"] += int(created.get("bridges", 0) or 0)
+            self._structures_built["tunnels"] += int(created.get("tunnels", 0) or 0)
+            if name == "BuildBridge":
+                self._structures_built["bridges"] += 1
+            elif name == "BuildTunnel":
+                self._structures_built["tunnels"] += 1
             outcome = ActionOutcome.accepted(**{str(k): v for k, v in created.items()})
             # An accepted action can still have fallen short of what was asked --
             # eight vehicles ordered, three affordable. The bridge says so; passing
@@ -656,7 +708,9 @@ class OpenTTDEnvironment:
         # zero -- an episode looked like it earned and spent nothing at all.
         state = self._state.get("finance") or {}
         revenue = int(state.get("income", 0) or 0)
-        costs = int(state.get("expenses", 0) or 0)
+        # OpenTTD reports expenses as negative money. Taken at face value the
+        # subtraction below turned an £803 cost into £803 of extra profit.
+        costs = abs(int(state.get("expenses", 0) or 0))
         return {
             "cash": int(state.get("cash", 0) or 0),
             "loan": int(state.get("loan", 0) or 0),
@@ -668,7 +722,31 @@ class OpenTTDEnvironment:
             "revenue_total": revenue,
             "costs_total": costs,
             "interest_total": 0,
+            # Recurring overheads, separated from one-off construction: OpenTTD
+            # bills infrastructure monthly and vehicles annually, so both are
+            # normalised to the month the metric layer compares against revenue.
+            "maintenance_this_turn": int(
+                (self._state.get("infrastructure") or {}).get("monthly_cost", 0) or 0
+            ),
+            "running_cost_this_turn": self._fleet_running_cost(),
         }
+
+    def _fleet_running_cost(self) -> int:
+        """Monthly running cost of the fleet, from each vehicle's engine.
+
+        OpenTTD quotes running costs per year and exposes them on the engine
+        rather than on the vehicle, so this multiplies out the fleet and divides
+        by twelve.
+        """
+        per_engine = {
+            int(engine.get("engine_id", -1)): int(engine.get("running_cost", 0) or 0)
+            for engine in self._state.get("engines") or []
+        }
+        yearly = sum(
+            per_engine.get(int(vehicle.get("engine", -1)), 0)
+            for vehicle in self._state.get("vehicles") or []
+        )
+        return yearly // 12
 
     def logistics_snapshot(self) -> dict[str, Any]:
         """What the network moved, as the game reports it.
@@ -697,24 +775,151 @@ class OpenTTDEnvironment:
 
         ratings: dict[str, float] = {}
         for station in stations:
-            values = [float(value) for value in (station.get("ratings") or {}).values()]
+            # OpenTTD rates 0..255. Every metric that reads this calls it a ratio,
+            # and the observation already normalises, so normalise here too rather
+            # than publish two different scales under one name.
+            values = [float(value) / 255.0 for value in (station.get("ratings") or {}).values()]
             if values:
                 ratings[str(station.get("station_id"))] = round(sum(values) / len(values), 4)
 
+        vehicles = self._state.get("vehicles") or []
+        called_at: set[int] = set()
+        edges: list[tuple[int, int]] = []
+        transfer_orders = 0
+        routed = 0
+        for vehicle in vehicles:
+            stops = [
+                int(order["station_id"])
+                for order in (vehicle.get("orders") or [])
+                if order.get("station_id") is not None and int(order["station_id"]) >= 0
+            ]
+            called_at.update(stops)
+            edges.extend(zip(stops, stops[1:] + stops[:1]))
+            transfer_orders += sum(
+                1
+                for order in (vehicle.get("orders") or [])
+                if int(order.get("flags", 0) or 0) & ORDER_FLAG_TRANSFER
+            )
+            if len(set(stops)) >= 2:
+                routed += 1
+
         return {
-            "vehicles": len(self._state.get("vehicles") or []),
-            "idle_vehicles": sum(
-                1 for vehicle in self._state.get("vehicles") or [] if vehicle.get("in_depot")
-            ),
+            "vehicles": len(vehicles),
+            "idle_vehicles": sum(1 for vehicle in vehicles if vehicle.get("in_depot")),
             "station_ratings": ratings,
             "cargo_delivered": delivered,
             "units_delivered": sum(delivered.values()),
+            "passengers_delivered": delivered.get("PASS", 0),
+            "cargo_waiting": sum(
+                int(amount)
+                for station in stations
+                for amount in (station.get("waiting") or {}).values()
+            ),
+            "vehicles_with_two_stops": routed,
+            "transfer_orders": transfer_orders,
+            "dead_end_stations": sum(
+                1 for station in stations if int(station.get("station_id", -1)) not in called_at
+            ),
+            "towns_served": self._places_in_range(self._state.get("towns") or [], stations),
+            "industries_connected": self._places_in_range(industries, stations),
+            "connected_components": _count_components(
+                [int(station.get("station_id", -1)) for station in stations], edges
+            ),
         }
 
+    @staticmethod
+    def _places_in_range(places: list[dict[str, Any]], stations: list[dict[str, Any]]) -> int:
+        """Towns or industries with a station inside OpenTTD's catchment radius.
+
+        Four tiles is the radius OpenTTD uses when modified catchment is off, which
+        is the default this benchmark runs with. Measured against the station's own
+        tile, so a multi-tile station is treated as its origin -- an understatement
+        rather than a flattering guess.
+        """
+        sites = [station.get("tile") for station in stations if station.get("tile")]
+        if not sites:
+            return 0
+        served = 0
+        for place in places:
+            tile = place.get("tile")
+            if not tile:
+                continue
+            if any(
+                max(abs(int(tile[0]) - int(site[0])), abs(int(tile[1]) - int(site[1]))) <= 4
+                for site in sites
+            ):
+                served += 1
+        return served
+
     def infrastructure_snapshot(self) -> dict[str, Any]:
+        """What the company has built.
+
+        Twenty-six metrics read this. It used to return two fields, so the other
+        twenty-four rendered as zero in every report -- and a zero here reads as
+        "the agent built nothing", which is a claim about the model rather than
+        about the harness. Counts of road, rail, signals and canal come from
+        OpenTTD itself; bridges and tunnels are tallied from the actions that
+        built them, because the game exposes no count of either.
+        """
+        stations = self._state.get("stations") or []
+        vehicles = self._state.get("vehicles") or []
+        infrastructure = self._state.get("infrastructure") or {}
+
+        by_kind: dict[str, int] = {}
+        for station in stations:
+            for kind in station.get("kinds") or []:
+                by_kind[str(kind)] = by_kind.get(str(kind), 0) + 1
+
+        engines_used = sorted({int(v["engine"]) for v in vehicles if v.get("engine") is not None})
+        kinds_used = sorted(
+            {
+                vehicle_kind(v.get("type", 1), next(iter(cargo_map(v.get("cargo"))), ""))
+                for v in vehicles
+            }
+        )
+
         return {
-            "stations": len(self._state.get("stations") or []),
-            "station_names": [
-                str(station.get("name", "")) for station in self._state.get("stations") or []
-            ],
+            "stations": len(stations),
+            "station_names": [str(station.get("name", "")) for station in stations],
+            "stations_by_kind": by_kind,
+            "airports": by_kind.get("AIRPORT", 0),
+            "docks": by_kind.get("DOCK", 0),
+            "depots": len(self._state.get("depots") or []),
+            "road_tiles": int(infrastructure.get("road_tiles", 0) or 0),
+            "rail_tiles": int(infrastructure.get("rail_tiles", 0) or 0),
+            "signals": int(infrastructure.get("signals", 0) or 0),
+            "canal_tiles": int(infrastructure.get("canal_tiles", 0) or 0),
+            "infrastructure_cost": int(infrastructure.get("monthly_cost", 0) or 0),
+            "bridges": self._structures_built["bridges"],
+            "tunnels": self._structures_built["tunnels"],
+            "engine_ids_used": engines_used,
+            "vehicle_kinds_used": kinds_used,
+            "technology_gap": self._technology_gap(engines_used),
         }
+
+    def _technology_gap(self, engines_used: list[int]) -> float:
+        """How far behind the newest buildable engines the fleet is, as 0..1.
+
+        Each engine is placed in the catalogue of engines buildable *now* for the
+        same mode, ordered newest first, and its position taken as a fraction of
+        that list. Zero means a state-of-the-art fleet, one means the oldest thing
+        still on sale. An engine no longer sold counts as 1.0, not as missing.
+
+        A fraction rather than a count of generations: OpenTTD has no notion of a
+        generation, and counting places in the list gave 9.0 for a perfectly
+        ordinary 1950 lorry, which is not a number anything can be normalised by.
+        """
+        if not engines_used:
+            return 0.0
+        by_mode: dict[Any, list[int]] = {}
+        for engine in self._state.get("engines") or []:
+            by_mode.setdefault(engine.get("mode"), []).append(int(engine.get("engine_id", -1)))
+
+        position: dict[int, float] = {}
+        for engines in by_mode.values():
+            newest_first = sorted(engines, reverse=True)
+            span = max(1, len(newest_first) - 1)
+            for rank, engine_id in enumerate(newest_first):
+                position[engine_id] = rank / span
+        gaps = [position.get(engine_id, 1.0) for engine_id in engines_used]
+        return round(sum(gaps) / len(gaps), 3)

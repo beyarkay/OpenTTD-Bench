@@ -299,11 +299,53 @@ function OpenTTDBenchBridge::BuildState() {
     out = out + ",\"engines\":" + Section("engines", "BuildEngines", 0);
     out = out + ",\"competitors\":" + Section("competitors", "BuildCompetitors", 0);
     out = out + ",\"cargo\":" + Section("cargo", "BuildCargoTypes", 0);
+    out = out + ",\"infrastructure\":" + Section("infrastructure", "BuildInfrastructure", company);
     out = out + ",\"failures\":" + StringArray(failures);
     out = out + "}";
 
     mode = null;  /* Leave company mode. */
     return out;
+}
+
+/* What the company owns, counted by the game rather than inferred.
+ *
+ * Twenty-six infrastructure and efficiency metrics read these numbers, and until
+ * this section existed every one of them rendered as zero in every report --
+ * indistinguishable from an agent that built nothing. */
+function OpenTTDBenchBridge::BuildInfrastructure(company) {
+    local road_tiles = 0;
+    /* GSRoadTypeList wants the bitmask of road and tram types to list -- unlike
+     * GSRailTypeList, which takes nothing. Calling it bare is "wrong number of
+     * parameters", which fails the whole section rather than this one line. */
+    local road_types = GSRoadTypeList(GSRoad.ROADTRAMTYPES_ROAD | GSRoad.ROADTRAMTYPES_TRAM);
+    for (local type = road_types.Begin(); !road_types.IsEnd(); type = road_types.Next()) {
+        road_tiles = road_tiles + GSInfrastructure.GetRoadPieceCount(company, type);
+    }
+
+    local rail_tiles = 0;
+    local rail_types = GSRailTypeList();
+    for (local type = rail_types.Begin(); !rail_types.IsEnd(); type = rail_types.Next()) {
+        rail_tiles = rail_tiles + GSInfrastructure.GetRailPieceCount(company, type);
+    }
+
+    local kinds = [
+        GSInfrastructure.INFRASTRUCTURE_RAIL, GSInfrastructure.INFRASTRUCTURE_SIGNALS,
+        GSInfrastructure.INFRASTRUCTURE_ROAD, GSInfrastructure.INFRASTRUCTURE_CANAL,
+        GSInfrastructure.INFRASTRUCTURE_STATION, GSInfrastructure.INFRASTRUCTURE_AIRPORT
+    ];
+    local monthly = 0;
+    foreach (kind in kinds) {
+        monthly = monthly + GSInfrastructure.GetMonthlyInfrastructureCosts(company, kind);
+    }
+
+    local out = "{\"road_tiles\":" + road_tiles;
+    out = out + ",\"rail_tiles\":" + rail_tiles;
+    out = out + ",\"signals\":" + GSInfrastructure.GetInfrastructurePieceCount(
+        company, GSInfrastructure.INFRASTRUCTURE_SIGNALS);
+    out = out + ",\"canal_tiles\":" + GSInfrastructure.GetInfrastructurePieceCount(
+        company, GSInfrastructure.INFRASTRUCTURE_CANAL);
+    out = out + ",\"monthly_cost\":" + monthly;
+    return out + "}";
 }
 
 function OpenTTDBenchBridge::DateString() {
@@ -402,6 +444,7 @@ function OpenTTDBenchBridge::BuildVehicles(unused) {
         out = out + ",\"profit_last_year\":" + GSVehicle.GetProfitLastYear(vehicle);
         out = out + ",\"in_depot\":" + Bool(GSVehicle.IsInDepot(vehicle));
         out = out + ",\"stopped\":" + Bool(GSVehicle.IsStoppedInDepot(vehicle));
+        out = out + ",\"state\":" + GSVehicle.GetState(vehicle);
         out = out + ",\"cargo\":" + VehicleCargo(vehicle);
         out = out + ",\"orders\":" + VehicleOrders(vehicle);
         out = out + "}";

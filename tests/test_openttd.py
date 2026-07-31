@@ -710,9 +710,12 @@ class TestLogisticsSnapshot:
         assert snapshot["cargo_delivered"] == {}
         assert snapshot["units_delivered"] == 0
 
-    def test_station_ratings_are_averaged_per_station(self):
+    def test_station_ratings_are_averaged_per_station_on_a_zero_to_one_scale(self):
+        """The bridge passes OpenTTD's 0..255 through untouched. Every metric that
+        reads this calls it a ratio, so the conversion has to happen here -- a raw
+        204 arriving where 0.8 was meant reads as a wildly good station."""
         snapshot = self._environment({
-            "stations": [{"station_id": 3, "ratings": {"COAL": 0.8, "GOOD": 0.6}}],
+            "stations": [{"station_id": 3, "ratings": {"COAL": 204, "GOOD": 153}}],
         }).logistics_snapshot()
         assert snapshot["station_ratings"] == {"3": 0.7}
 

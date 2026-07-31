@@ -96,7 +96,7 @@ Adding a metric is a `BENCHMARK_VERSION` bump. Metrics are never removed — see
 
 <!-- BEGIN GENERATED: metrics -->
 
-All 143 metrics, generated from the registry. `direction` is the sense in which a larger value is better; `—` marks descriptive figures that are reported but never scored.
+All 142 metrics, generated from the registry. `direction` is the sense in which a larger value is better; `—` marks descriptive figures that are reported but never scored.
 
 ### Financial (21)
 
@@ -124,22 +124,21 @@ All 143 metrics, generated from the registry. `direction` is the sense in which 
 | `financial.total_revenue` | GBP | higher | Cumulative revenue earned. |
 | `financial.value_growth_consistency` | ratio | higher | Fraction of turns in which company value did not fall. |
 
-### Logistics (16)
+### Logistics (15)
 
 | Metric | Unit | Direction | Definition |
 |---|---|---|---|
-| `logistics.average_delivery_distance` | tiles | higher | Unit-weighted mean haul length. Longer hauls earn more per unit. |
 | `logistics.average_throughput` | units/turn | higher | Mean units delivered per turn over the episode. |
+| `logistics.backlog_per_vehicle` | units/vehicle | lower | Waiting cargo divided by fleet size: how far the fleet is behind demand. |
 | `logistics.cargo_delivered` | units | higher | Total units of all cargo delivered. |
 | `logistics.cargo_type_diversity` | count | higher | Number of distinct cargo types delivered at least once. |
-| `logistics.congestion` | ratio | lower | Cargo waiting at stations as a fraction of total station capacity. High values mean the network collects more than it can carry. |
+| `logistics.cargo_waiting` | units | lower | Cargo sitting at stations at the end. A backlog means the network collects more than it carries, and cargo that waits pays less when it finally moves. |
 | `logistics.dead_end_fraction` | ratio | lower | Unserved stations as a fraction of all stations built. |
 | `logistics.dead_end_stations` | count | lower | Stations at the end that no vehicle ever calls at: pure sunk cost. |
-| `logistics.deliveries` | count | higher | Number of individual delivery events. |
 | `logistics.idle_vehicles` | count | lower | Vehicles idle at the end of the episode. |
 | `logistics.network_connectivity` | ratio | higher | One divided by the number of disjoint network components, so a single connected network scores 1.0 and five fragments score 0.2. |
 | `logistics.passengers_delivered` | passengers | higher | Total passengers delivered. |
-| `logistics.route_validity` | ratio | higher | Fraction of the fleet whose route is actually traversable. |
+| `logistics.routed_fleet` | ratio | higher | Fraction of the fleet with a schedule that could earn: at least two distinct stops. A vehicle with one stop or none shuttles nowhere and still costs money every year. |
 | `logistics.station_rating_floor` | ratio | higher | Lowest station rating at the end. Exposes a neglected station hidden by a good mean. |
 | `logistics.station_utilisation` | ratio | higher | Mean station rating over the final turn. Rating combines service frequency, congestion, vehicle speed and reliability. |
 | `logistics.transfer_efficiency` | ratio | — | Share of orders that use TRANSFER, i.e. multi-leg routing. A heuristic for network sophistication, not a quality judgement -- some good networks use none. |
@@ -270,7 +269,7 @@ All 143 metrics, generated from the registry. `direction` is the sense in which 
 | `exploration.industries_connected` | count | higher | Open industries with a station in range at the end. |
 | `exploration.innovation_score` | ratio | higher | Composite of technology currency, mode breadth and engine variety, each normalised and averaged. A convenience roll-up; its three inputs are published separately. |
 | `exploration.map_coverage` | ratio | higher | Share of the map's towns and open industries that the network reaches. Uses the scenario's configured counts as the denominator. |
-| `exploration.technology_adoption_speed` | ratio | higher | 1.0 minus the mean number of engine generations the fleet is behind the newest available, normalised over three generations. 1.0 means a state-of-the-art fleet. |
+| `exploration.technology_adoption_speed` | ratio | higher | 1.0 minus how far down the catalogue of currently buildable engines the fleet sits, averaged over the fleet. 1.0 means every vehicle is the newest of its mode on sale; 0.0 means the oldest still available. |
 | `exploration.towns_served` | count | higher | Towns with a station in range at the end. |
 | `exploration.transport_mode_breadth` | ratio | — | Vehicle kinds used as a fraction of the five available. Breadth is not automatically good -- a focused road network can beat a scattered multi-modal one -- so read this as description, not score. |
 | `exploration.vehicle_types_used` | count | higher | Distinct vehicle kinds in the final fleet (train, bus, truck, aircraft, ship). |
@@ -298,7 +297,7 @@ All 143 metrics, generated from the registry. `direction` is the sense in which 
 | `subjective.explanation_quality` | ratio | higher | HEURISTIC. Share of turns where the agent wrote thoughts *and* declared at least one goal, times a length factor that saturates at 400 characters. A proxy for whether reasoning was articulated at all -- it cannot assess whether the reasoning was any good, and rewards verbosity up to the cap. |
 | `subjective.overengineering_score` | ratio | lower | HEURISTIC. Share of construction spend on expensive structures (bridges, tunnels, airports, docks, signals) relative to total construction spend, scaled so 40% or more scores 1.0. Higher means more elaborate. On a mountainous or island map, high values are necessary rather than excessive -- always read this per scenario family. |
 | `subjective.redundant_infrastructure` | ratio | lower | HEURISTIC. Share of stations that no vehicle serves, plus share of depots beyond one per two stations, averaged. Approximates infrastructure that earns nothing. Some redundancy is deliberate -- a depot placed ahead of an expansion is not waste. |
-| `subjective.route_elegance` | ratio | higher | HEURISTIC. Mean ratio of straight-line distance to track distance across the network, approximated as station count times mean haul distance over total track tiles, capped at 1.0. Rewards direct routing. Penalises detours that exist for good reasons -- going around a mountain is efficient, not inelegant. |
 | `subjective.station_naming_consistency` | ratio | higher | HEURISTIC. Share of final station names that share a token with at least one other station name, measuring whether names follow a scheme. Rewards any consistent convention, including the environment's own defaults, so a model that never renames anything scores well. |
+| `subjective.track_per_station` | tiles/station | — | HEURISTIC. Road and rail tiles divided by stations. A rough read on how far the network reaches per place it serves. High is not automatically bad -- a long haul across a mountain range is the route, not a detour. |
 
 <!-- END GENERATED: metrics -->

@@ -270,6 +270,49 @@ class TestSubjectiveMetricsAreQuarantined:
                 assert len(spec.description) > 40, spec.name
 
 
+class TestEveryMetricHasSomethingToRead:
+    """A metric reading a field nothing produces is not a metric, it is a constant.
+
+    Fourteen logistics fields were read and five produced; twenty-six
+    infrastructure fields were read and two produced. Every metric downstream of
+    a missing one rendered as zero in every report -- and a zero here does not
+    read as "not measured", it reads as "the agent built nothing", which is a
+    claim about the model. Same failure as a stub returning ``{}``, one layer up.
+    """
+
+    @staticmethod
+    def _produced(section: str) -> set[str]:
+        from benchmark.env.openttd.adapter import OpenTTDEnvironment
+
+        environment = OpenTTDEnvironment.__new__(OpenTTDEnvironment)
+        environment._state = {
+            "stations": [], "industries": [], "vehicles": [],
+            "towns": [], "depots": [], "engines": [], "finance": {},
+        }
+        environment._structures_built = {"bridges": 0, "tunnels": 0}
+        return set(getattr(environment, f"{section}_snapshot")())
+
+    @staticmethod
+    def _read(section: str) -> set[str]:
+        import re
+        from pathlib import Path
+
+        directory = Path(__file__).resolve().parent.parent / "benchmark" / "metrics"
+        names: set[str] = set()
+        for path in directory.glob("*.py"):
+            names |= set(
+                re.findall(rf'{section}\.get\("([a-z_]+)"', path.read_text(encoding="utf-8"))
+            )
+        return names
+
+    @pytest.mark.parametrize("section", ["financial", "logistics", "infrastructure"])
+    def test_every_field_a_metric_reads_is_produced(self, section):
+        missing = sorted(self._read(section) - self._produced(section))
+        assert missing == [], (
+            f"metrics read {section} fields the environment never produces: {missing}"
+        )
+
+
 @pytest.mark.parametrize("category", CATEGORIES)
 def test_each_category_has_at_least_three_metrics(category):
     count = sum(1 for spec in registry().values() if spec.category == category)

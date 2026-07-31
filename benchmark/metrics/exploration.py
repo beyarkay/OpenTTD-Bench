@@ -56,13 +56,14 @@ def transport_mode_breadth(episode: EpisodeData) -> float:
     "exploration.technology_adoption_speed",
     unit="ratio",
     description=(
-        "1.0 minus the mean number of engine generations the fleet is behind the newest "
-        "available, normalised over three generations. 1.0 means a state-of-the-art fleet."
+        "1.0 minus how far down the catalogue of currently buildable engines the "
+        "fleet sits, averaged over the fleet. 1.0 means every vehicle is the newest "
+        "of its mode on sale; 0.0 means the oldest still available."
     ),
 )
 def technology_adoption_speed(episode: EpisodeData) -> float:
     gap = float(episode.final.infrastructure.get("technology_gap", 0.0))
-    return max(0.0, 1.0 - gap / 3.0)
+    return max(0.0, 1.0 - min(1.0, gap))
 
 
 @metric(
