@@ -32,6 +32,7 @@ from ..base import ActionOutcome, EnvironmentError_, TurnReport
 from .admin_client import AdminClient
 from .admin_protocol import UpdateFrequency, UpdateType
 from .process import OpenTTDServer, ServerConfig, discover_binary
+from .screenshot import unmirror
 from .vocabulary import (
     MODE_TO_VEHICLE_KIND,
     TERRAIN_CODE_TO_NAME,
@@ -453,6 +454,14 @@ class OpenTTDEnvironment:
             return None
         target.parent.mkdir(parents=True, exist_ok=True)
         shutil.move(str(written), str(target))
+        # OpenTTD draws a minimap from the far edge inwards, so what it saves is a
+        # mirror image: a station at [84, 204] lands at pixel [172, 203], and
+        # 256 - 84 is 172. Every coordinate elsewhere in a run uses the other
+        # convention, so the picture is turned back to match them.
+        try:
+            unmirror(target)
+        except Exception:  # noqa: BLE001 - a mirrored frame beats no frame
+            pass
         return target
 
     def checkpoint_state(self) -> dict[str, Any]:
