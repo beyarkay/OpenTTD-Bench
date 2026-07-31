@@ -858,7 +858,7 @@ function OpenTTDBenchBridge::Perform(verb, action) {
 
         /* -- depots ---------------------------------------------------- */
         case "BuildDepot":
-            return BuildDepotOfMode(("mode" in action) ? action.mode : "ROAD", action);
+            return BuildDepotOfMode(DepotMode(action), action);
 
         /* -- structures ------------------------------------------------ */
         case "BuildBridge": {
@@ -1205,6 +1205,22 @@ function OpenTTDBenchBridge::StartStopVehicle(action) {
 function OpenTTDBenchBridge::CreatedStation(tile, ok) {
     if (!ok) return "null";
     return "{\"station_id\":" + GSStation.GetStationID(tile) + "}";
+}
+
+/* BuildDepot names a vehicle kind, not a transport mode -- that is what the
+ * action schema asks for and what the agent is told to send. The bridge read
+ * `mode` and fell back to ROAD, so asking for a TRAIN depot built a road one and
+ * reported success. */
+function OpenTTDBenchBridge::DepotMode(action) {
+    if ("mode" in action) return action.mode;
+    if ("kind" in action) {
+        local kind = action.kind;
+        if (kind == "TRAIN") return "RAIL";
+        if (kind == "SHIP") return "WATER";
+        if (kind == "AIRCRAFT") return "AIR";
+        return "ROAD";
+    }
+    return "ROAD";
 }
 
 function OpenTTDBenchBridge::BuildDepotOfMode(mode, action) {
