@@ -8,6 +8,14 @@ sustained competence rather than on solving isolated puzzles.
 The agent sees structured JSON and issues named actions. No pixels, no OCR, no
 screen scraping, no free-form text interpreted by heuristics.
 
+![A route built by gpt-5.6-sol: two stations, the road between them and trucks
+running on it](docs/images/built-route.png)
+
+*Above: what `gpt-5.6-sol` had built by month 27 of one episode — a forest, a
+sawmill, a road it routed around a lake and over an inlet, and its trucks working
+the line. The agent never saw this picture; it played from JSON. OpenTTD rendered
+it afterwards from the episode's savegame.*
+
 There is no reference simulator and no environment abstraction. The benchmark
 drives an unmodified, headless OpenTTD through its admin port via a GameScript
 bridge, and OpenTTD decides what is legal — a rejected action comes back in the
@@ -23,8 +31,9 @@ python -m benchmark dashboard results --output-dir site  # build the leaderboard
 ```
 
 **Status: preview.** The loop is closed and verified — real models play full
-episodes, actions reach the game, turns advance. What is not done is running the
-scenario set at scale, so its numbers are not yet a cross-model ranking, and
+episodes, actions reach the game, turns advance, and three models have now played
+it end to end. What is not done is running enough episodes to rank anything, so
+the numbers below are a first look rather than a cross-model ranking, and
 `allow_preview` must be set to run at all. See
 [openttd-setup.md](benchmark/docs/openttd-setup.md).
 
@@ -100,6 +109,57 @@ If a run asks for an inference parameter the model does not accept — several c
 frontier models reject `temperature` and `top_p` outright — the run **fails before
 it starts** rather than dropping the parameter and recording a setting that had no
 effect. See [providers.md](benchmark/docs/providers.md).
+
+## First results
+
+Three models, the same default world, 30-turn episodes. These are early numbers
+from single-digit episode counts, not a leaderboard — read the caveats under
+them, which are the more useful half.
+
+| Model | Seeds | Company value | Cargo delivered |
+|---|---|---|---|
+| `gpt-5.6-luna` | 1, 2, 3 | £1, £1, £1 | 432 – 1,857 |
+| `gpt-5.6-terra` | 1, 2, 3 | £90,258, £1, £1 | 2,946 – 5,128 |
+| `gpt-5.6-sol` | 1 only, stopped at turn 28 | £48,181 | 5,655 |
+
+**The headline number hides most of what happened.** OpenTTD floors company value
+at £1 while debts exceed assets (`std::max<Money>(value, 1)` in
+`CalculateCompanyValue`), and a company opens with a £100k loan against £100k
+cash. So five of the eight episodes read £1 — including ones that built working
+networks and moved thousands of units of cargo. On a 30-turn horizon the floor
+swallows the difference between "built nothing" and "built a railway that has not
+yet paid for itself".
+
+**Cargo delivered separates them cleanly, and company value does not.** Every
+luna episode moved less than any terra or sol episode, with no overlap. That is
+the clearest evidence so far that the benchmark measures something rather than
+noise — but it is also an argument that 30 turns is too short a horizon for the
+headline metric to have resolved.
+
+**One model contradicted itself on the same map.** Two `gpt-5.6-terra` episodes
+on seed 1 reached £90,258 and £1. Same model, same world, opposite outcomes — the
+spread within a model is currently larger than the gap between models, which is
+why none of the above should be quoted as a ranking. The runner enforces this: a
+single-seed figure is labelled as a sample of one map and refuses to present
+itself as a score.
+
+Compare runs, including ones still playing, with:
+
+```bash
+python -m benchmark compare results --output compare.html
+```
+
+One page, one line per episode, one colour per model, over nineteen quantities.
+It also plays back a map of every episode at the same turn, captured from the
+game each turn:
+
+![The whole map as OpenTTD draws it, one pixel per
+tile](docs/images/minimap-frame.png)
+
+Honest limitation on that replay: it is `screenshot minimap`, the only picture a
+headless server will draw, at one pixel per tile. Stations show as single pixels
+and roads do not show at all — measured, by building 41 road tiles and finding
+that none of them moved a pixel.
 
 ## Reading results honestly
 
@@ -242,18 +302,21 @@ through it: parseable replies, accepted actions, plans held across turns.
 It is marked **preview** and refuses to run without `allow_preview`. Three honest
 reasons, in the order they matter:
 
-- **The scenario set has not been run at scale against OpenTTD.** Until it has,
-  there is no evidence it discriminates between models rather than between maps.
-  This is the blocker.
-- **Five scenarios do not yet test what they claim.** `bankruptcy_recovery`,
-  `expansion_profitable` and three others describe a company that already has a
-  network; OpenTTD has no way to seed one, so they currently start from an empty
-  map like everything else. Recorded in the manifest rather than hidden.
+- **Too few episodes to rank anything.** Eight episodes across three models is
+  not a leaderboard. Cargo delivered separates the models cleanly and company
+  value does not (see [First results](#first-results)), and one model produced
+  £90,258 and £1 on the same seed — the spread within a model is currently wider
+  than the gap between models. This is the blocker.
+- **The horizon may be too short for the headline metric.** Company value floors
+  at £1 until a company clears its opening loan, and at 30 turns most episodes
+  are still under it. Either episodes need to run longer or the headline needs to
+  be something that has resolved by the end of one.
 - **Speed.** OpenTTD runs in real time at 2.00 seconds per simulated day — the
   game's designed rate (74 ticks/day), not a slow machine — so a 48-turn episode
   takes about fifty minutes before model latency. `-v null:ticks=N` runs uncapped
   but never opens the admin port, so it cannot be used; running seeds in parallel
-  is the lever that remains.
+  is the lever that remains, and the harness supports it (per-run ports and
+  working directories).
 
 Full verification table, the measured behaviour of every map-generation setting,
 and the four traps that cost the most time are in
