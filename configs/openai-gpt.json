@@ -1,9 +1,22 @@
 {
   "run_name": "gpt",
-  "environment": "sim",
-  "provider": { "name": "openai", "model": "gpt-5.6" },
-  "inference": { "thinking": "medium", "max_output_tokens": 16000, "seed": 7 },
-  "agent": { "memory_mode": "stateful", "memory_budget_tokens": "64k" },
+  "environment_options": {
+    "allow_preview": true,
+    "work_dir": "/tmp/openttd-bench/openai-gpt"
+  },
+  "provider": {
+    "name": "openai",
+    "model": "gpt-5.6"
+  },
+  "inference": {
+    "thinking": "medium",
+    "max_output_tokens": 16000,
+    "seed": 7
+  },
+  "agent": {
+    "memory_mode": "stateful",
+    "memory_budget_tokens": "64k"
+  },
   "suite": "all",
   "output_dir": "results"
 }

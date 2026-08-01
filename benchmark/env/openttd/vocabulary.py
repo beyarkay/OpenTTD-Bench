@@ -45,11 +45,20 @@ MODE_TO_VEHICLE_KIND: dict[str, str] = {
     "AIR": "AIRCRAFT",
 }
 
-#: The bridge's one-character terrain codes, matching the reference simulator's.
+#: The bridge's one-character terrain codes.
+#:
+#: ``BLOCKED`` is the load-bearing one and is checked before landform: it means
+#: something is already on the tile -- a house, a tree, a road, another company's
+#: work -- so nothing can be built there until it is cleared. It used to be folded
+#: into ``ROUGH``, which reads as "buildable, just pricier", and agents planned
+#: routes straight through towns.
+#: There is no ROUGH. It existed only as the old name for "not buildable", so
+#: once that became BLOCKED nothing could ever produce it -- measured on a real
+#: 64x64 map, zero tiles. OpenTTD grades land by slope, not by roughness.
 TERRAIN_CODE_TO_NAME: dict[str, str] = {
     "W": "WATER",
+    "X": "BLOCKED",
     "F": "FLAT",
-    "R": "ROUGH",
     "H": "HILLY",
     "M": "MOUNTAIN",
 }
@@ -77,6 +86,36 @@ def vehicle_kind(vehicle_type: int, cargo: str) -> str:
     if mode == "ROAD" and cargo_id(cargo) in ("PASS", "MAIL"):
         return "BUS"
     return MODE_TO_VEHICLE_KIND[mode]
+
+
+def vehicle_kind_for_mode(mode: str, cargo: str) -> str:
+    """Benchmark vehicle kind for a transport mode and the cargo carried.
+
+    Road covers two kinds, so the cargo decides: a passenger or mail road vehicle
+    is a bus, anything else a truck.
+    """
+    if mode == "ROAD":
+        return "BUS" if cargo_id(cargo) in ("PASS", "MAIL") else "TRUCK"
+    return MODE_TO_VEHICLE_KIND.get(mode, "TRUCK")
+
+
+#: The reverse map, for actions travelling the other way. Built from the forward
+#: one so the two cannot drift apart.
+CARGO_ID_TO_LABEL: dict[str, str] = {
+    identifier: label for label, identifier in CARGO_LABEL_TO_ID.items()
+}
+
+
+def cargo_label(identifier: str) -> str:
+    """The OpenTTD label for a benchmark cargo identifier.
+
+    Actions carry the benchmark's names, and the bridge only knows OpenTTD's, so
+    an action naming GRAIN was refused with "no cargo called 'GRAIN'" -- correct,
+    and useless, because GRAI is the same cargo under the name the game happens
+    to use. Translation belongs on this seam, like every other name.
+    """
+    cleaned = str(identifier).strip()
+    return CARGO_ID_TO_LABEL.get(cleaned, cleaned)
 
 
 def unknown_cargo_labels(labels: list[str]) -> list[str]:

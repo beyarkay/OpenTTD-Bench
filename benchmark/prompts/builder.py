@@ -164,7 +164,7 @@ class PromptBuilder:
             lines.append("")
         lines.append(
             "Tiles are `[x, y]`. Orders are "
-            "`{\"station_id\": int, \"flags\": [...], \"cargo\": [...]}`; flags are "
+            "`{\"station_id\": int, \"flags\": [...]}`; flags are "
             "LOAD_ANY, LOAD_FULL, UNLOAD_ALL, TRANSFER, NO_LOAD, NO_UNLOAD."
         )
         return "\n".join(lines)

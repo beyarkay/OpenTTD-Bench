@@ -21,12 +21,19 @@ Directory layout::
       report.html                       static human-readable report
       episodes/<scenario_id>/seed-<n>/
         episode.json                    per-episode result and metrics
-        checkpoint.json                 resume state (deleted on completion)
+        checkpoint.json                 turn position (deleted on completion)
+        checkpoint.sav                  OpenTTD's own savegame at that turn
         replay.jsonl                    append-only action log
         turns/turn-0001/…               the six artefacts above
 
 Writes go through the atomic helpers in :mod:`benchmark.core.jsonio`, so any file
-that exists on disk is complete. Resume can therefore trust file presence.
+that exists on disk is complete. That is what lets ``episode.json``'s presence
+mean "this episode finished", which is how a multi-seed run picks up after a
+crash without re-playing the seeds it already has.
+
+The checkpoint pair is written together and read together, and the JSON is
+written *after* the savegame, so a half-written pair is detectable: JSON without
+a savegame is discarded rather than resumed from.
 """
 
 from __future__ import annotations
@@ -52,6 +59,10 @@ class EpisodePaths:
     @property
     def checkpoint_file(self) -> Path:
         return self.root / "checkpoint.json"
+
+    @property
+    def savegame_file(self) -> Path:
+        return self.root / "checkpoint.sav"
 
     @property
     def replay_file(self) -> Path:
@@ -137,7 +148,8 @@ class RunArtifacts:
         """Write all six artefacts for one turn.
 
         ``turn.json`` is written last, so its presence means the turn's record is
-        complete -- which is exactly the invariant resume relies on.
+        complete, and a turn interrupted mid-write is not mistaken for one that
+        happened.
         """
         directory = paths.turn_dir(turn)
         directory.mkdir(parents=True, exist_ok=True)
@@ -171,12 +183,13 @@ class RunArtifacts:
         return count
 
     def discard_turns_after(self, paths: EpisodePaths, turn: int) -> int:
-        """Remove partially written turn directories beyond ``turn``.
+        """Remove turn directories beyond ``turn``.
 
-        Called before resuming. Without it, a half-written turn directory left by
-        an interrupted process could be mistaken for real data by tooling that
-        globs the turns directory, and the replay would disagree with the
-        checkpoint.
+        Called before an episode starts, because episodes always start over.
+        Without it, turn directories left by an interrupted process would be
+        mistaken for this episode's data by anything that globs the turns
+        directory, and the tail of a dead run would be read as the head of a live
+        one.
         """
         if not paths.turns_dir.is_dir():
             return 0
@@ -196,8 +209,10 @@ class RunArtifacts:
     def truncate_replay(self, paths: EpisodePaths, turns: int) -> None:
         """Drop replay records for turns beyond ``turns``.
 
-        Keeps the replay log and the checkpoint consistent after a resume, so a
-        reconstructed episode matches the one that actually ran.
+        Those turns did run, but the world they produced was never checkpointed,
+        so on resume they are re-played. Leaving their records in would make the
+        replay log describe two attempts at the same turn as if they were one
+        episode.
         """
         records = self.read_replay(paths)
         kept = [record for record in records if int(record.get("turn", 0)) <= turns]
@@ -211,26 +226,36 @@ class RunArtifacts:
     # -- checkpointing -----------------------------------------------------
 
     def write_checkpoint(self, paths: EpisodePaths, checkpoint: dict[str, Any]) -> Path:
-        # ``quantise=False`` is required, not stylistic: a checkpoint is fed back
-        # into the simulator, and a float rounded to six decimals resumes into a
-        # very slightly different world. See ``core.jsonio``.
-        return write_json(paths.checkpoint_file, checkpoint, indent=None, quantise=False)
+        """Record the turn position for an already-written savegame.
+
+        Written last, so the pair is only ever readable when both halves exist.
+        """
+        return write_json(paths.checkpoint_file, checkpoint, indent=None)
 
     def read_checkpoint(self, paths: EpisodePaths) -> dict[str, Any] | None:
-        if not paths.checkpoint_file.exists():
+        """The checkpoint, if a complete and readable one exists.
+
+        A checkpoint without its savegame is not a checkpoint -- the JSON alone
+        describes a turn position in a world that no longer exists anywhere. Both
+        that case and an unreadable file mean the episode starts over, which is
+        correct: resuming from something we cannot fully reconstruct would blend
+        two different episodes into one recorded result.
+        """
+        if not (paths.checkpoint_file.exists() and paths.savegame_file.exists()):
             return None
         try:
             return read_json(paths.checkpoint_file)
         except Exception:
-            # A corrupt checkpoint means starting the episode again, which is
-            # correct: resuming from state we cannot read would break determinism.
             return None
 
     def clear_checkpoint(self, paths: EpisodePaths) -> None:
-        if paths.checkpoint_file.exists():
-            paths.checkpoint_file.unlink()
+        for path in (paths.checkpoint_file, paths.savegame_file):
+            if path.exists():
+                path.unlink()
 
     def write_episode(self, paths: EpisodePaths, episode: dict[str, Any]) -> Path:
         path = write_json(paths.episode_file, episode)
+        # A finished episode has nothing to resume into, and leaving a savegame
+        # per episode behind would quietly grow a results directory by megabytes.
         self.clear_checkpoint(paths)
         return path

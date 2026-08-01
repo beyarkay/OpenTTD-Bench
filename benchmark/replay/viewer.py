@@ -25,7 +25,7 @@ def _escape(value: object) -> str:
 def render_replay_viewer(replay: EpisodeReplay) -> str:
     """Render the replay viewer for one episode."""
     metrics = replay.episode.get("metrics") or {}
-    composite = (replay.episode.get("composite") or {}).get("score")
+    value = ((replay.episode.get("episode") or {}).get("final") or {}).get("company_value")
     provider = (replay.manifest.get("provider") or {})
 
     body = [
@@ -34,7 +34,7 @@ def render_replay_viewer(replay: EpisodeReplay) -> str:
         f'<p class="subtitle">{_escape(provider.get("model", "unknown model"))} '
         f"({_escape(provider.get('provider', '?'))}) &middot; "
         f"{len(replay.turns)} turns &middot; {replay.action_count} accepted actions"
-        + (f" &middot; composite {composite:.3f}" if isinstance(composite, (int, float)) else "")
+        + (f" &middot; company value £{int(value):,}" if isinstance(value, (int, float)) else "")
         + "</p></header>"
     ]
     body.append(_verification_panel(replay))

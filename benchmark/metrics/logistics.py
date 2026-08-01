@@ -18,23 +18,6 @@ def passengers_delivered(episode: EpisodeData) -> float:
     return episode.final.logistics.get("passengers_delivered", 0)
 
 
-@metric("logistics.deliveries", unit="count", description="Number of individual delivery events.")
-def deliveries(episode: EpisodeData) -> float:
-    return episode.final.logistics.get("deliveries", 0)
-
-
-@metric(
-    "logistics.average_delivery_distance",
-    unit="tiles",
-    description="Unit-weighted mean haul length. Longer hauls earn more per unit.",
-)
-def average_delivery_distance(episode: EpisodeData) -> float:
-    logistics = episode.final.logistics
-    return safe_div(
-        float(logistics.get("delivery_distance_total", 0)), float(logistics.get("units_delivered", 0))
-    )
-
-
 @metric(
     "logistics.average_throughput",
     unit="units/turn",
@@ -93,35 +76,27 @@ def idle_vehicles(episode: EpisodeData) -> float:
 
 
 @metric(
-    "logistics.congestion",
-    unit="ratio",
+    "logistics.cargo_waiting",
+    unit=UNITS,
     description=(
-        "Cargo waiting at stations as a fraction of total station capacity. "
-        "High values mean the network collects more than it can carry."
+        "Cargo sitting at stations at the end. A backlog means the network collects "
+        "more than it carries, and cargo that waits pays less when it finally moves."
     ),
     higher_is_better=False,
 )
-def congestion(episode: EpisodeData) -> float:
-    logistics = episode.final.logistics
-    return min(
-        1.0,
-        safe_div(float(logistics.get("cargo_waiting", 0)), float(logistics.get("station_capacity", 0))),
-    )
+def cargo_waiting(episode: EpisodeData) -> float:
+    return episode.final.logistics.get("cargo_waiting", 0)
 
 
 @metric(
-    "logistics.network_connectivity",
-    unit="ratio",
-    description=(
-        "One divided by the number of disjoint network components, so a single "
-        "connected network scores 1.0 and five fragments score 0.2."
-    ),
+    "logistics.backlog_per_vehicle",
+    unit="units/vehicle",
+    description="Waiting cargo divided by fleet size: how far the fleet is behind demand.",
+    higher_is_better=False,
 )
-def network_connectivity(episode: EpisodeData) -> float:
-    components = float(episode.final.logistics.get("connected_components", 0))
-    if components <= 0:
-        return 0.0
-    return 1.0 / components
+def backlog_per_vehicle(episode: EpisodeData) -> float:
+    logistics = episode.final.logistics
+    return safe_div(float(logistics.get("cargo_waiting", 0)), float(logistics.get("vehicles", 0)))
 
 
 @metric(
@@ -146,16 +121,20 @@ def dead_end_fraction(episode: EpisodeData) -> float:
 
 
 @metric(
-    "logistics.route_validity",
+    "logistics.routed_fleet",
     unit="ratio",
-    description="Fraction of the fleet whose route is actually traversable.",
+    description=(
+        "Fraction of the fleet with a schedule that could earn: at least two "
+        "distinct stops. A vehicle with one stop or none shuttles nowhere and "
+        "still costs money every year."
+    ),
 )
-def route_validity(episode: EpisodeData) -> float:
+def routed_fleet(episode: EpisodeData) -> float:
     logistics = episode.final.logistics
     vehicles = float(logistics.get("vehicles", 0))
     if vehicles <= 0:
         return 0.0
-    return safe_div(float(logistics.get("vehicles_with_valid_route", 0)), vehicles)
+    return safe_div(float(logistics.get("vehicles_with_two_stops", 0)), vehicles)
 
 
 @metric(

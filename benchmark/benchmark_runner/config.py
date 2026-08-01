@@ -139,14 +139,9 @@ class RunConfig:
 
     #: Human-readable label for the run, used in the output directory name.
     run_name: str = "run"
-    #: Environment to run in. Empty means "whatever the scenario declares", which
-    #: is the common case; setting it here overrides the scenario. Without the
-    #: empty default a scenario's own choice could never be honoured, because a
-    #: config default would always win and the CLI flag would look like it did
-    #: nothing.
-    environment: str = ""
-    #: Options passed to the environment adapter, recorded in the manifest because
-    #: an environment configured differently is a different experiment.
+    #: Options passed to the OpenTTD adapter (binary path, working directory,
+    #: admin port). Recorded in the manifest because a game configured
+    #: differently is a different experiment.
     environment_options: dict[str, Any] = field(default_factory=dict)
     provider: ProviderConfig = field(default_factory=ProviderConfig)
     inference: InferenceParams = field(default_factory=InferenceParams)
@@ -160,7 +155,11 @@ class RunConfig:
     #: Override the per-scenario turn count. Zero means use the scenario's own.
     max_turns: int = 0
     output_dir: str = "results"
-    #: Continue an interrupted run instead of starting fresh.
+    #: Reuse work an earlier attempt already did: skip episodes that finished, and
+    #: continue interrupted ones from their checkpoint. Off replays everything.
+    #: A checkpoint is only continued from when the scenario, harness, agent,
+    #: model and pinned OpenTTD version all still match -- see
+    #: ``benchmark/docs/reproducibility.md``.
     resume: bool = True
     #: Stop the whole run on the first unrecoverable episode error rather than
     #: recording the failure and continuing.
@@ -169,8 +168,6 @@ class RunConfig:
     def __post_init__(self) -> None:
         if self.inference.thinking not in THINKING_BUDGETS:
             raise ConfigError(f"inference.thinking must be one of {THINKING_BUDGETS}")
-        if self.environment and self.environment not in ("sim", "openttd"):
-            raise ConfigError(f"unknown environment {self.environment!r}")
         # Checked here rather than at first use: discovering a mistyped provider
         # name after an hour of episodes have run is a waste of an experiment.
         from ..providers import provider_names
@@ -187,14 +184,13 @@ class RunConfig:
     def digest(self) -> str:
         """Hash of everything that affects results.
 
-        Excludes ``output_dir``, ``resume``, ``fail_fast`` and ``run_name``: where
-        results are written and how failures are handled must not change the
-        identity of the run.
+        Excludes ``output_dir``, ``resume``, ``fail_fast`` and
+        ``run_name``: where results are written and how failures are handled must
+        not change the identity of the run.
         """
         payload = {
             "benchmark_version": BENCHMARK_VERSION,
             "protocol_version": PROTOCOL_VERSION,
-            "environment": self.environment,
             "environment_options": dict(self.environment_options),
             "provider": self.provider.to_dict(),
             "inference": self.inference.to_dict(),
@@ -208,8 +204,8 @@ class RunConfig:
         """Directory-safe run identifier.
 
         Derived from configuration rather than a timestamp, so re-running the same
-        configuration lands in the same directory and resume works without the
-        caller having to remember a name.
+        configuration lands in the same directory and picks up the episodes it
+        already has, without the caller having to remember a name.
         """
         safe_name = "".join(
             character if character.isalnum() or character in "-_" else "-"
@@ -228,7 +224,6 @@ class RunConfig:
     def to_dict(self) -> dict[str, Any]:
         return {
             "run_name": self.run_name,
-            "environment": self.environment,
             "environment_options": dict(self.environment_options),
             "provider": self.provider.to_dict(),
             "inference": self.inference.to_dict(),
@@ -267,7 +262,6 @@ class RunConfig:
         )
         return cls(
             run_name=data.get("run_name", "run"),
-            environment=data.get("environment", ""),
             environment_options=dict(data.get("environment_options") or {}),
             provider=ProviderConfig.from_dict(data.get("provider") or {}),
             inference=inference,

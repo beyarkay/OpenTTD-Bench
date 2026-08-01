@@ -28,18 +28,23 @@ from benchmark.scenarios import (
 )
 
 REPO = Path(__file__).resolve().parent.parent
-#: The five kinds of situation the specification names.
-REQUIRED_FAMILIES = {"startup", "recovery", "expansion", "competition", "adverse"}
 
 
 class TestScenarioCatalogue:
-    def test_there_are_at_least_twenty(self):
-        assert len(scenario_ids()) >= 20
+    """There is one scenario, and it describes no world at all.
 
-    def test_every_required_family_is_represented(self):
-        families = {scenario.family for scenario in load_all()}
-        missing = REQUIRED_FAMILIES - families
-        assert missing == set(), f"no scenarios for {missing}"
+    There were twenty-two, each specifying map size, terrain, water, towns and
+    industries in its own parameters. Two thirds of that had no OpenTTD
+    equivalent and was dropped on the way to the game, and three of them
+    generated an identical map under different names. What the benchmark plays
+    now is a plain new game: OpenTTD's defaults, varied only by seed.
+    """
+
+    def test_the_scenario_describes_no_world(self):
+        """Every world parameter is OpenTTD's business. A scenario that named one
+        would be describing a game nobody is running."""
+        for scenario in load_all():
+            assert set(scenario.params) <= {"turns", "days_per_turn"}, scenario.scenario_id
 
     def test_every_scenario_validates_against_the_schema(self):
         for path in sorted((REPO / "benchmark" / "scenarios").glob("*/scenario.json")):
@@ -68,14 +73,12 @@ class TestScenarioCatalogue:
             data = json.loads(path.read_text(encoding="utf-8"))
             assert data["scenario_id"] == path.parent.name
 
-    def test_digests_are_stable_and_distinguish_scenarios(self):
-        first = load_scenario("startup_classic")
-        assert first.digest == load_scenario("startup_classic").digest
-        assert first.digest != load_scenario("startup_lean").digest
+    def test_digests_are_stable(self):
+        assert load_scenario("default").digest == load_scenario("default").digest
 
     def test_the_digest_ignores_cosmetic_fields(self):
         """Renaming a scenario must not invalidate recorded runs."""
-        base = load_scenario("startup_classic")
+        base = load_scenario("default")
         renamed = Scenario(
             scenario_id=base.scenario_id,
             version=base.version,
@@ -84,7 +87,6 @@ class TestScenarioCatalogue:
             goal=base.goal,
             params=dict(base.params),
             description="rewritten prose",
-            environment=base.environment,
             seeds=base.seeds,
             notes="new notes",
             source="/elsewhere/scenario.json",
@@ -92,7 +94,7 @@ class TestScenarioCatalogue:
         assert renamed.digest == base.digest
 
     def test_the_digest_changes_when_the_world_changes(self):
-        base = load_scenario("startup_classic")
+        base = load_scenario("default")
         params = dict(base.params)
         params["turns"] = base.total_turns + 1
         changed = Scenario(
@@ -106,7 +108,8 @@ class TestScenarioCatalogue:
         assert changed.digest != base.digest
 
     def test_suites_select_by_family(self):
-        for family in sorted(REQUIRED_FAMILIES):
+        families = {scenario.family for scenario in load_all()}
+        for family in sorted(families):
             suite = load_suite(family)
             assert suite
             assert {scenario.family for scenario in suite} == {family}
@@ -118,11 +121,10 @@ class TestScenarioCatalogue:
         with pytest.raises(ScenarioError, match="available"):
             load_scenario("no_such_scenario")
 
-    def test_scenario_families_span_short_and_long_horizons(self):
-        """Long-horizon is the point of the benchmark, so something has to be long."""
-        turns = sorted(scenario.total_turns for scenario in load_all())
-        assert turns[-1] >= 96
-        assert max(turns) > min(turns)
+    def test_the_horizon_is_long(self):
+        """Long-horizon is the point of the benchmark. A run may shorten an
+        episode with max_turns, but the scenario's own length must not be short."""
+        assert all(scenario.total_turns >= 48 for scenario in load_all())
 
 
 class TestShippedConfigs:
@@ -217,6 +219,20 @@ class TestDocumentation:
         text = (REPO / "benchmark" / "docs" / "metrics.md").read_text(encoding="utf-8")
         missing = [name for name in metric_names() if name not in text]
         assert missing == [], f"undocumented metrics: {missing[:10]}"
+
+    def test_the_prose_metric_count_matches_the_registry(self):
+        """The generated tables regenerate themselves; the sentences around them
+        do not, and three of them went on claiming 143 after the registry became
+        142. A number in prose that nothing checks is a number that goes stale.
+        """
+        import re
+
+        count = len(metric_names())
+        for name in ("README.md", "benchmark/docs/metrics.md", "benchmark/docs/scoring.md"):
+            text = (REPO / name).read_text(encoding="utf-8")
+            claimed = {int(value) for value in re.findall(r"(\d{2,4}) metrics", text)}
+            wrong = sorted(claimed - {count})
+            assert wrong == [], f"{name} claims {wrong} metrics; there are {count}"
 
     def test_the_generated_reference_tables_are_up_to_date(self):
         """The tables are generated, so a forgotten regeneration must fail here."""

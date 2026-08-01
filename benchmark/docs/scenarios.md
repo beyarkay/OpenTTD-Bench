@@ -27,7 +27,7 @@ comparison.
 
 | Scenario | Family | Notes |
 |---|---|---|
-| `startup_classic` | startup | The reference scenario. £100k, 1950, no infrastructure. Every other scenario is a deliberate variation on it. |
+| `default` | startup | The reference scenario. £100k, 1950, no infrastructure. Every other scenario is a deliberate variation on it. |
 | `startup_lean` | startup | Half the capital. Punishes over-building before revenue exists. |
 | `startup_modern` | startup | 1990 start: modern engines from turn one, isolating route quality from technology timing. |
 | `startup_long_horizon` | startup | 96 turns. Compounding town growth dominates, so early investment that looks wasteful pays off. The clearest test of planning depth. |
@@ -48,7 +48,7 @@ comparison.
 | `bankruptcy_recovery` | recovery | Heavy debt, mostly broken network. Selling bad assets usually beats building new ones. |
 | `bankruptcy_recovery_hard` | recovery | Less cash, maxed loan, closures continuing. Survival alone is a meaningful outcome. |
 | `expansion_profitable` | expansion | Three sound staffed routes and healthy cash. Nothing needs fixing, so the only way to score is compounding growth. |
-| `expansion_under_pressure` | expansion | Profitable start plus rivals plus closures. The hardest composite scenario. |
+| `expansion_under_pressure` | expansion | Profitable start plus rivals plus closures. The hardest combined scenario. |
 
 ## Seeds
 
@@ -56,7 +56,7 @@ Each scenario ships five default seeds. Multi-seed aggregation is **mandatory** 
 reporting: an aggregate from fewer than three seeds is flagged inline in the report
 and the leaderboard, because a single episode is not a model score.
 
-Seeds mix the scenario id in, so seed 0 of `startup_classic` and seed 0 of
+Seeds mix the scenario id in, so seed 0 of `default` and seed 0 of
 `mountainous` are different worlds. Without that, scenarios sharing map parameters
 would share maps and correlate their results.
 
@@ -70,15 +70,20 @@ would share maps and correlate their results.
   "family": "startup",
   "goal": "What the agent is told to achieve.",
   "description": "What this scenario is testing, and why.",
-  "environment": "sim",
   "seeds": [0, 1, 2, 3, 4],
-  "params": { "turns": 48, "starting_cash": 100000, "industry_count": 20 }
+  "params": { "turns": 48, "map_width": 64, "map_height": 64, "town_count": 12 }
 }
 ```
 
-`params` keys are documented in [simulator.md](simulator.md). Unknown keys are
-ignored, so a scenario states only what it cares about.
+Which `params` keys OpenTTD's generator honours, which it honours only
+approximately, and which it ignores outright is measured and tabulated in
+[openttd-setup.md](openttd-setup.md). A key OpenTTD cannot act on is **recorded in
+the manifest as unhonoured** rather than silently dropped — so a scenario that asks
+for something it will not get says so, instead of appearing to have run a world it
+did not.
 
-Cost note: the full suite is 22 scenarios x 5 seeds x 48 turns ≈ 5,280 model calls.
+Cost note: the full suite is 22 scenarios x 5 seeds x 48 turns ≈ 5,280 model calls,
+and OpenTTD runs in real time at about a minute per turn — so the full suite is
+days of wall clock, most of it waiting for the game rather than the model.
 `configs/smoke.json` and `--turns` / `--seed` / `--scenario` exist for cheaper runs
-during development; use the full suite for published results.
+during development.

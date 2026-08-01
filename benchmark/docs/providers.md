@@ -9,6 +9,7 @@ vendor answered.
 | `openai` | `POST /v1/chat/completions` | `OPENAI_API_KEY` |
 | `openrouter` | OpenAI-compatible | `OPENROUTER_API_KEY` |
 | `local` | any OpenAI-compatible endpoint | optional |
+| `codex` | the local `codex` CLI (subprocess) | none — uses its own login |
 | `heuristic` / `mock` | none — no network | none |
 
 ## The interface
@@ -90,6 +91,29 @@ SGLang. Capabilities are *explicitly configured* rather than inferred, because a
 local build's capabilities are a fact about the deployment and recording a guess
 would defeat the manifest's purpose. `extra_body` passes server-specific knobs
 through and is recorded.
+
+**`codex`** — runs a model through the locally installed Codex CLI rather than
+over HTTP. No API key and no per-minute rate limit, which makes it the cheapest
+way to exercise the whole loop against a real model while developing: the free
+tiers of hosted routers rate-limit after a handful of requests, which is enough
+to test one turn and not enough to test an episode.
+
+**Codex runs are not model scores**, and the adapter says so in its metadata
+rather than leaving it to a reader. A coding harness is not a neutral pipe: it
+prepends roughly 13,000 tokens of its own system prompt (measured against a
+trivial prompt), it may use tools, and it may retry internally. What plays the
+game is *this model inside Codex*, which is a different agent from the same model
+behind an API — precisely the model-versus-scaffolding confound the benchmark
+exists to keep visible. `capabilities()` therefore claims nothing tunable, and
+`cost()` reports zero with `pricing_known: false` rather than inventing a figure
+for what is billed as a subscription.
+
+One failure mode is worth knowing because the exit status lies about it: codex
+reports "Selected model is at capacity" through its event stream and *still exits
+non-zero*, so classifying every non-zero exit as permanent turns a busy server
+into a failed episode. The adapter reads the message out of the event stream and
+retries capacity, rate-limit, 5xx and timeout failures while refusing to retry an
+unknown model or a missing login.
 
 **`heuristic`** — a documented rule-based baseline, not a model. It plays using only
 the *text of the prompt*, parsing the observation back out of it: if the heuristic

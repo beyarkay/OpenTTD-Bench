@@ -100,17 +100,15 @@ tbody tr:last-child td { border-bottom: none; }
 .muted { color: var(--text-muted); }
 .small { font-size: .82rem; }
 
-.chart { width: 100%; height: auto; display: block; margin: .5rem 0; }
-.chart-title { fill: var(--text); font-size: 12px; font-weight: 600; }
-.grid { stroke: var(--grid); stroke-width: 1; }
-.axis { stroke: var(--border); stroke-width: 1; }
-.zero-line { stroke: var(--text-muted); stroke-width: 1; stroke-dasharray: 3 3; }
-.tick { fill: var(--text-muted); font-size: 10px; }
-.tick-y { text-anchor: end; }
-.axis-label { text-anchor: middle; }
-.series-label { font-size: 11px; font-weight: 600; }
-.value-label { fill: var(--text-muted); font-size: 10px; font-family: var(--mono); }
-.ci { stroke: var(--text); stroke-width: 1.5; opacity: .65; }
+/* Plotly sizes itself to its container, which needs an explicit height or the
+   plot collapses to nothing. The modebar only appears on hover, so it does not
+   compete with the chart for attention until someone reaches for it. */
+.chart-box { position: relative; width: 100%; margin: 1rem 0 1.5rem; }
+.chart-box .modebar { opacity: 0; transition: opacity .15s ease; }
+.chart-box:hover .modebar, .chart-box:focus-within .modebar { opacity: 1; }
+@media (prefers-reduced-motion: reduce) {
+  .chart-box .modebar { transition: none; }
+}
 .sparkline { color: var(--accent); vertical-align: middle; }
 
 details { margin: .6rem 0; }

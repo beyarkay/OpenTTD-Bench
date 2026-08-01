@@ -8,9 +8,7 @@ live in `benchmark/version.py` and are embedded in every run's `manifest.json`.
 | `BENCHMARK_VERSION` | The harness changes in a way that can alter results: the runner loop, validation, metric definitions, aggregation. |
 | `PROTOCOL_VERSION` | The observation schema or the action schema changes, additively or otherwise. |
 | `DEFAULT_PROMPT_VERSION` | The default prompt template family changes. Old families stay in the tree. |
-| `COMPOSITE_SCORE_VERSION` | Any composite weight, anchor or transform changes. |
-| `SIM_VERSION` | Any simulation rule changes. This invalidates recorded episodes. |
-| `OPENTTD_PINNED_VERSION` | The pinned OpenTTD release changes. |
+| `OPENTTD_PINNED_VERSION` | The pinned OpenTTD release changes. This invalidates comparisons: OpenTTD's economy, map generator and pathfinder are all free to change between releases. |
 | Scenario `version` | A scenario's parameters or goal change. Per-scenario, so one scenario's change does not invalidate the others. |
 
 Two digests are computed rather than declared, because they must reflect the actual
@@ -27,9 +25,13 @@ configuration rather than someone's memory of it:
 ## Compatibility rules
 
 **Results are comparable** only within the same `BENCHMARK_VERSION`,
-`PROTOCOL_VERSION`, `SIM_VERSION` (for `sim` runs) and `CompositeScore` version. The
+`PROTOCOL_VERSION` and `OPENTTD_PINNED_VERSION`. The
 dashboard detects and warns about mixed versions rather than silently ranking across
 them.
+
+The OpenTTD version is not a formality. A point release that retunes cargo payment
+or town growth moves every score in the same direction, which looks exactly like a
+model improving. Pinning it and refusing to rank across it is the only defence.
 
 **A run directory holds one version.** The run id embeds the config digest, so a
 different configuration lands elsewhere. The remaining case — the same configuration
@@ -46,12 +48,11 @@ a silent change cannot corrupt a comparison.
 
 ## Deprecation
 
-A metric is never removed, because removing it would silently change the composite
-and break historical comparison. If a metric is found to be wrong:
+A metric is never removed, because a recorded run's numbers should stay readable
+against the catalogue that produced them. If a metric is found to be wrong:
 
 1. Add a corrected metric under a new name.
 2. Mark the old one's description as superseded, keeping it computed.
-3. Move the composite to the new metric in a new `CompositeScore` version.
 
 The same applies to scenarios: retire by removing from the default suites, not by
 deleting the directory.

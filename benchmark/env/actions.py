@@ -55,12 +55,6 @@ ORDER_SCHEMA: dict[str, Any] = {
             "items": {"type": "string", "enum": list(ORDER_FLAGS)},
             "maxItems": 3,
         },
-        "cargo": {
-            "type": "array",
-            "description": "Restrict loading to these cargo types. Empty means any.",
-            "items": {"type": "string", "enum": list(CARGO_TYPES)},
-            "maxItems": len(CARGO_TYPES),
-        },
     },
 }
 
@@ -124,7 +118,9 @@ ACTIONS: dict[str, ActionSpec] = {
             "BuildRail",
             "infrastructure",
             "Lay rail track along the straight line between two tiles. Both tiles "
-            "must share a row, a column or a 45-degree diagonal.",
+            "must share a row, a column or a 45-degree diagonal, and both endpoints "
+            "must be clear land -- a station or depot is entered from the track tile "
+            "beside it, so lay track up to its neighbour rather than onto it.",
             {
                 "from": TILE_SCHEMA,
                 "to": TILE_SCHEMA,
@@ -139,7 +135,22 @@ ACTIONS: dict[str, ActionSpec] = {
         _spec(
             "BuildRoad",
             "infrastructure",
-            "Lay road along the straight line between two tiles.",
+            "Lay road along the straight line between two tiles. The two tiles must "
+            "share an x or a y: diagonals are refused. Both endpoints must be clear "
+            "land -- a station or depot is entered from the road tile beside it, so "
+            "lay road up to its neighbour rather than onto it.",
+            {"from": TILE_SCHEMA, "to": TILE_SCHEMA},
+            ("from", "to"),
+        ),
+        _spec(
+            "ConnectRoad",
+            "infrastructure",
+            "Connect two tiles by road, letting OpenTTD's own pathfinder choose the "
+            "route. It goes around obstacles and bridges or tunnels where it must, "
+            "so unlike BuildRoad the tiles between need not be clear or in a "
+            "straight line. Prefer this for joining two places; use BuildRoad only "
+            "for a specific short segment. Reports how many tiles, bridges and "
+            "tunnels it built and what they cost.",
             {"from": TILE_SCHEMA, "to": TILE_SCHEMA},
             ("from", "to"),
         ),
@@ -255,8 +266,17 @@ ACTIONS: dict[str, ActionSpec] = {
             "Buy a vehicle from a depot and give it a route. The engine must be "
             "available in the current year and match the depot's mode.",
             {
-                "depot_id": _ID,
-                "engine_id": {"type": "string", "minLength": 1, "maxLength": 48},
+                # A tile, not an id. It used to be `depot_id`, an integer that was
+                # really OpenTTD's tile index -- so it looked like `station_id`,
+                # which is a small counter, and models guessed at it: across five
+                # runs, half of every refusal was "there is no depot with id 0",
+                # or an id one higher than a depot that did exist. A depot is a
+                # place, and every other action names a place as [x, y].
+                "depot_tile": TILE_SCHEMA,
+                # An OpenTTD engine id is an integer. It was a string when the ids
+            # came from a simulator's catalogue, and the mismatch rejected every
+            # purchase the agent ever attempted.
+            "engine_id": {"type": "integer", "minimum": 0},
                 "orders": {
                     "type": "array",
                     "description": "Repeating schedule; needs at least two distinct stops to earn.",
@@ -270,8 +290,17 @@ ACTIONS: dict[str, ActionSpec] = {
                     "maximum": 20,
                     "description": "Buy this many identical vehicles. Defaults to 1.",
                 },
+                "cargo": {
+                    "type": "string",
+                    "enum": list(CARGO_TYPES),
+                    "description": (
+                        "Refit the vehicle to carry this cargo. Most engines carry "
+                        "only what they were built for, so usually the right move "
+                        "is to pick an engine whose own cargo is the one you want."
+                    ),
+                },
             },
-            ("depot_id", "engine_id"),
+            ("depot_tile", "engine_id"),
         ),
         _spec(
             "SellVehicle",
@@ -432,7 +461,60 @@ def validate_action(action: Any) -> list[schema_mod.SchemaError]:
             message += f"; did you mean {suggestion!r}?"
         return [schema_mod.SchemaError("/action", message)]
 
-    return schema_mod.validate(action, ACTIONS[name].schema)
+    return [
+        _explain_vocabulary(error, action)
+        for error in schema_mod.validate(action, ACTIONS[name].schema)
+    ]
+
+
+#: Vehicle and station vocabulary mapped onto transport modes.
+#:
+#: The action set carries two overlapping vocabularies: a depot is specified by
+#: *vehicle kind* (``kind: BUS``) while a bridge is specified by *transport mode*
+#: (``mode: ROAD``). An agent that has just built a bus depot naturally writes
+#: ``mode: BUS`` for the bridge that serves it. That is a trap in this schema
+#: rather than a failure of reasoning, so the rejection names the right value
+#: instead of only listing the legal ones.
+_KIND_TO_MODE: dict[str, str] = {
+    "BUS": "ROAD",
+    "TRUCK": "ROAD",
+    "TRAIN": "RAIL",
+    "SHIP": "WATER",
+    "AIRCRAFT": "AIR",
+    "AIRPORT": "AIR",
+    "DOCK": "WATER",
+}
+
+#: The reverse, for actions that want a vehicle kind and were given a mode.
+_MODE_TO_KINDS: dict[str, str] = {
+    "ROAD": "BUS or TRUCK",
+    "RAIL": "TRAIN",
+    "WATER": "SHIP",
+    "AIR": "AIRCRAFT",
+}
+
+
+def _explain_vocabulary(
+    error: schema_mod.SchemaError, action: dict[str, Any]
+) -> schema_mod.SchemaError:
+    """Add the missing half of a mode/kind mix-up to an enum rejection."""
+    field = error.pointer.lstrip("/")
+    if field not in ("mode", "kind") or "must be one of" not in error.message:
+        return error
+
+    supplied = action.get(field)
+    if not isinstance(supplied, str):
+        return error
+    supplied = supplied.upper()
+
+    hint = ""
+    if field == "mode" and supplied in _KIND_TO_MODE:
+        hint = f"; {supplied} is a vehicle or station kind — the mode you want is {_KIND_TO_MODE[supplied]}"
+    elif field == "kind" and supplied in _MODE_TO_KINDS:
+        hint = f"; {supplied} is a transport mode — the kind you want is {_MODE_TO_KINDS[supplied]}"
+    if not hint:
+        return error
+    return schema_mod.SchemaError(error.pointer, error.message + hint)
 
 
 def _closest_action_name(name: str) -> str | None:

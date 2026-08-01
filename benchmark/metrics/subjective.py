@@ -1,10 +1,9 @@
-"""Subjective metrics, reported separately and excluded from the composite score.
+"""Subjective metrics, reported separately and never as a score.
 
 The brief is explicit that these are heuristics, and that their definitions must be
 documented and their results kept apart from objective measurement. Every metric
 here is tagged ``subjective=True``, which:
 
-* excludes it from :mod:`benchmark.metrics.composite`;
 * moves it into its own section of the HTML report and the leaderboard;
 * marks it in the published metric catalogue.
 
@@ -42,36 +41,6 @@ def diversification(episode: EpisodeData) -> float:
 
 
 @metric(
-    "subjective.aesthetic_network_score",
-    unit="ratio",
-    description=(
-        "HEURISTIC. Rewards networks that are connected and not sprawling: the mean of "
-        "(a) 1/components, and (b) a penalty term that peaks when track per station is "
-        "between 8 and 30 tiles and falls off outside that band. Encodes a specific taste "
-        "for compact, connected networks and has no economic justification."
-    ),
-    subjective=True,
-)
-def aesthetic_network_score(episode: EpisodeData) -> float:
-    components = float(episode.final.logistics.get("connected_components", 0))
-    connectivity = 1.0 / components if components > 0 else 0.0
-
-    infrastructure = episode.final.infrastructure
-    tiles = float(infrastructure.get("rail_tiles", 0)) + float(infrastructure.get("road_tiles", 0))
-    stations = float(infrastructure.get("stations", 0))
-    density = safe_div(tiles, stations)
-    if density <= 0:
-        tidiness = 0.0
-    elif 8.0 <= density <= 30.0:
-        tidiness = 1.0
-    elif density < 8.0:
-        tidiness = density / 8.0
-    else:
-        tidiness = max(0.0, 1.0 - (density - 30.0) / 60.0)
-    return (connectivity + tidiness) / 2.0
-
-
-@metric(
     "subjective.station_naming_consistency",
     unit="ratio",
     description=(
@@ -104,8 +73,9 @@ def station_naming_consistency(episode: EpisodeData) -> float:
     description=(
         "HEURISTIC. Share of construction spend on expensive structures (bridges, tunnels, "
         "airports, docks, signals) relative to total construction spend, scaled so 40% or "
-        "more scores 1.0. Higher means more elaborate. On a mountainous or island map, high "
-        "values are necessary rather than excessive -- always read this per scenario family."
+        "more scores 1.0. Higher means more elaborate. On a map that happens to "
+        "generate mountains or islands, high values are necessary rather than "
+        "excessive, so read it against the seed rather than on its own."
     ),
     higher_is_better=False,
     subjective=True,
@@ -113,8 +83,8 @@ def station_naming_consistency(episode: EpisodeData) -> float:
 def overengineering_score(episode: EpisodeData) -> float:
     infrastructure = episode.final.infrastructure
     elaborate = (
-        float(infrastructure.get("bridge_tiles", 0)) * 6400
-        + float(infrastructure.get("tunnel_tiles", 0)) * 9200
+        float(infrastructure.get("bridges", 0)) * 6400
+        + float(infrastructure.get("tunnels", 0)) * 9200
         + float(infrastructure.get("airports", 0)) * 42000
         + float(infrastructure.get("docks", 0)) * 18000
         + float(infrastructure.get("signals", 0)) * 620
@@ -149,28 +119,20 @@ def redundant_infrastructure(episode: EpisodeData) -> float:
 
 
 @metric(
-    "subjective.route_elegance",
-    unit="ratio",
+    "subjective.track_per_station",
+    unit="tiles/station",
     description=(
-        "HEURISTIC. Mean ratio of straight-line distance to track distance across the "
-        "network, approximated as station count times mean haul distance over total track "
-        "tiles, capped at 1.0. Rewards direct routing. Penalises detours that exist for good "
-        "reasons -- going around a mountain is efficient, not inelegant."
+        "HEURISTIC. Road and rail tiles divided by stations. A rough read on how "
+        "far the network reaches per place it serves. High is not automatically "
+        "bad -- a long haul across a mountain range is the route, not a detour."
     ),
+    higher_is_better=None,
     subjective=True,
 )
-def route_elegance(episode: EpisodeData) -> float:
+def track_per_station(episode: EpisodeData) -> float:
     infrastructure = episode.final.infrastructure
     tiles = float(infrastructure.get("rail_tiles", 0)) + float(infrastructure.get("road_tiles", 0))
-    if tiles <= 0:
-        return 0.0
-    logistics = episode.final.logistics
-    units = float(logistics.get("units_delivered", 0))
-    if units <= 0:
-        return 0.0
-    mean_haul = float(logistics.get("delivery_distance_total", 0)) / units
-    stations = max(1.0, float(infrastructure.get("stations", 0)))
-    return min(1.0, safe_div(mean_haul * (stations / 2.0), tiles))
+    return safe_div(tiles, float(infrastructure.get("stations", 0)))
 
 
 @metric(

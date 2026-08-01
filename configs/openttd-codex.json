@@ -1,0 +1,29 @@
+{
+  "run_name": "openttd-codex",
+  "environment_options": {
+    "allow_preview": true,
+    "work_dir": "/tmp/openttd-bench/codex-run"
+  },
+  "provider": {
+    "name": "codex",
+    "model": "gpt-5.6-luna"
+  },
+  "inference": {
+    "thinking": "none",
+    "max_output_tokens": 8000
+  },
+  "agent": {
+    "memory_mode": "stateful",
+    "memory_budget_tokens": "64k",
+    "parse_retries": 1
+  },
+  "scenarios": [
+    "default"
+  ],
+  "seeds": [
+    7
+  ],
+  "max_turns": 6,
+  "output_dir": "results",
+  "resume": false
+}

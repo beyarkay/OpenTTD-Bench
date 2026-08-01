@@ -1,10 +1,22 @@
 """Aggregation across seeds and scenarios.
 
-The brief's rule that "single-run scores must never be highlighted without
-aggregate statistics" is enforced structurally: :func:`aggregate_metric` always
-returns the full distribution, and :class:`Aggregate.single_seed_warning` is
-non-empty whenever fewer than three seeds contributed. The report and leaderboard
-both render that warning next to the number.
+The headline number is :data:`HEADLINE_METRIC` -- OpenTTD's own company value at
+the end of the episode. There was once a weighted composite over sixteen
+normalised metrics instead. It is gone, and its absence is the point: every
+weight and anchor in it was a judgement about what matters that the benchmark had
+no standing to make, and calibrating them against OpenTTD's economy would have
+been inventing a second opinion about a game that already keeps score.
+
+Company value is not a perfect measure of play -- a company can look good on a
+lucky map -- but it is *OpenTTD's* measure, it needs no calibration, and nobody
+has to be talked into what it means. Everything else is still computed and
+published as description rather than score.
+
+The rule that single-run numbers must never be highlighted without aggregate
+statistics is enforced structurally: :func:`aggregate_metric` always returns the
+full distribution, and :class:`Aggregate.single_seed_warning` is non-empty
+whenever fewer than three seeds contributed. The report and leaderboard both
+render that warning next to the number.
 
 All statistics are deterministic. The confidence interval is the Student-t interval
 on the mean, computed from a small table of critical values -- no bootstrap, no RNG,
@@ -18,8 +30,22 @@ import math
 from dataclasses import dataclass, field
 from typing import Any, Iterable
 
-from .composite import compute_composite
 from .episode import EpisodeData, mean, stdev
+
+#: The one number a run is judged on: OpenTTD's company value at the end of the
+#: episode. Everything else in the catalogue is published to explain it.
+HEADLINE_METRIC = "financial.company_value"
+
+#: Published beside the headline, always. OpenTTD floors company value at
+#: :data:`HEADLINE_FLOOR`, so every company that is underwater reports the same
+#: headline no matter how far under -- measured in a real run, a company reported
+#: GBP 1 at turn 7 and still GBP 1 at turn 8 while its net worth fell another
+#: GBP 19,000. Net worth is unclamped and signed, so it says what the headline
+#: cannot.
+SUPPORTING_METRIC = "financial.net_worth"
+
+#: The value OpenTTD reports for any company whose worth would be zero or less.
+HEADLINE_FLOOR = 1.0
 
 #: Two-sided 95% Student-t critical values by degrees of freedom (n-1).
 #: Covers the sample sizes the benchmark uses; larger samples fall back to the
@@ -150,32 +176,26 @@ class ScenarioAggregate:
     family: str
     seeds: tuple[int, ...]
     metrics: dict[str, Aggregate] = field(default_factory=dict)
-    composite: Aggregate | None = None
-    #: Each composite group aggregated across seeds. Published so the roll-up is
-    #: never available without the parts it was built from.
-    composite_groups: dict[str, Aggregate] = field(default_factory=dict)
+    #: Company value across the seeds. The same object also appears in
+    #: ``metrics`` under its full name; it is lifted out because it is the number
+    #: the report leads with.
+    headline: Aggregate | None = None
+    #: Net worth across the seeds; see :data:`SUPPORTING_METRIC`.
+    supporting: Aggregate | None = None
     #: Episodes that ended in an error rather than a game outcome.
     failed_episodes: tuple[str, ...] = ()
 
     def to_dict(self) -> dict[str, Any]:
-        composite = self.composite.to_dict() if self.composite else None
-        if composite is not None:
-            # Carried inside the composite block on purpose: any consumer reading
-            # the score gets its breakdown in the same object, so publishing the
-            # number without its constituents takes deliberate effort.
-            composite["group_scores"] = {
-                name: value.mean for name, value in sorted(self.composite_groups.items())
-            }
         return {
             "scenario_id": self.scenario_id,
             "family": self.family,
             "seeds": list(self.seeds),
             "n": len(self.seeds),
             "metrics": {name: value.to_dict() for name, value in sorted(self.metrics.items())},
-            "composite": composite,
-            "composite_groups": {
-                name: value.to_dict() for name, value in sorted(self.composite_groups.items())
-            },
+            "headline_metric": HEADLINE_METRIC,
+            "headline": self.headline.to_dict() if self.headline else None,
+            "supporting_metric": SUPPORTING_METRIC,
+            "supporting": self.supporting.to_dict() if self.supporting else None,
             "failed_episodes": list(self.failed_episodes),
         }
 
@@ -199,24 +219,13 @@ def aggregate_scenario(
             name, [per_seed_metrics[seed].get(name, 0.0) for seed in seeds]
         )
 
-    composites = [compute_composite(per_seed_metrics[seed]) for seed in seeds]
-    composite = aggregate_metric("composite", [result.score for result in composites])
-    group_values: dict[str, list[float]] = {}
-    for result in composites:
-        for name, value in result.group_scores.items():
-            group_values.setdefault(name, []).append(value)
-    composite_groups = {
-        name: aggregate_metric(f"composite:{name}", values)
-        for name, values in sorted(group_values.items())
-    }
-
     return ScenarioAggregate(
         scenario_id=scenario_id,
         family=family,
         seeds=seeds,
         metrics=aggregates,
-        composite=composite,
-        composite_groups=composite_groups,
+        headline=aggregates.get(HEADLINE_METRIC),
+        supporting=aggregates.get(SUPPORTING_METRIC),
         failed_episodes=tuple(
             f"seed {seed}: {reason}" for seed, reason in sorted((failed or {}).items())
         ),
@@ -233,26 +242,34 @@ class RunAggregate:
     def episode_count(self) -> int:
         return sum(len(scenario.seeds) for scenario in self.scenarios.values())
 
-    def overall_composite(self) -> Aggregate:
-        """Composite aggregated over every episode in the run.
+    def overall_headline(self) -> Aggregate:
+        """Company value aggregated over every episode in the run.
 
-        Uses per-episode composites rather than averaging per-scenario means, so a
+        Uses per-episode values rather than averaging per-scenario means, so a
         scenario run with more seeds is not silently down-weighted.
         """
         values: list[float] = []
         for scenario in self.scenarios.values():
-            if scenario.composite:
-                values.extend(scenario.composite.values)
-        return aggregate_metric("composite", values)
+            if scenario.headline:
+                values.extend(scenario.headline.values)
+        return aggregate_metric(HEADLINE_METRIC, values)
+
+    def overall_supporting(self) -> Aggregate:
+        """Net worth over every episode; see :data:`SUPPORTING_METRIC`."""
+        values: list[float] = []
+        for scenario in self.scenarios.values():
+            if scenario.supporting:
+                values.extend(scenario.supporting.values)
+        return aggregate_metric(SUPPORTING_METRIC, values)
 
     def by_family(self) -> dict[str, Aggregate]:
-        """Composite aggregated per scenario family."""
+        """Company value aggregated per scenario family."""
         grouped: dict[str, list[float]] = {}
         for scenario in self.scenarios.values():
-            if scenario.composite:
-                grouped.setdefault(scenario.family, []).extend(scenario.composite.values)
+            if scenario.headline:
+                grouped.setdefault(scenario.family, []).extend(scenario.headline.values)
         return {
-            family: aggregate_metric(f"composite:{family}", values)
+            family: aggregate_metric(f"{HEADLINE_METRIC}:{family}", values)
             for family, values in sorted(grouped.items())
         }
 
@@ -269,7 +286,10 @@ class RunAggregate:
         return {
             "episode_count": self.episode_count,
             "scenario_count": len(self.scenarios),
-            "overall_composite": self.overall_composite().to_dict(),
+            "headline_metric": HEADLINE_METRIC,
+            "overall_headline": self.overall_headline().to_dict(),
+            "supporting_metric": SUPPORTING_METRIC,
+            "overall_supporting": self.overall_supporting().to_dict(),
             "by_family": {name: value.to_dict() for name, value in self.by_family().items()},
             "scenarios": {
                 name: scenario.to_dict() for name, scenario in sorted(self.scenarios.items())

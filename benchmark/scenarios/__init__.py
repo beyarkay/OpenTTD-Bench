@@ -42,7 +42,6 @@ SCENARIO_SCHEMA: dict[str, Any] = {
         },
         "goal": {"type": "string", "minLength": 1, "maxLength": 500},
         "description": {"type": "string", "maxLength": 2000},
-        "environment": {"type": "string", "enum": ["sim", "openttd"]},
         "seeds": {
             "type": "array",
             "description": "Default seeds. Multi-seed aggregation is mandatory for reporting.",
@@ -71,7 +70,6 @@ class Scenario:
     goal: str
     params: dict[str, Any]
     description: str = ""
-    environment: str = "sim"
     seeds: tuple[int, ...] = (0, 1, 2, 3, 4)
     notes: str = ""
     source: str = ""
@@ -92,7 +90,6 @@ class Scenario:
             "version": self.version,
             "family": self.family,
             "goal": self.goal,
-            "environment": self.environment,
             "params": self.params,
         }
         return hashlib.blake2b(dumps(payload).encode("utf-8"), digest_size=16).hexdigest()
@@ -105,7 +102,6 @@ class Scenario:
             "family": self.family,
             "goal": self.goal,
             "description": self.description,
-            "environment": self.environment,
             "seeds": list(self.seeds),
             "params": self.params,
             "notes": self.notes,
@@ -126,7 +122,6 @@ class Scenario:
             goal=data["goal"],
             params=dict(data["params"]),
             description=data.get("description", ""),
-            environment=data.get("environment", "sim"),
             seeds=tuple(data.get("seeds", (0, 1, 2, 3, 4))),
             notes=data.get("notes", ""),
             source=source,

@@ -15,20 +15,24 @@ BENCHMARK_VERSION = "0.1.0"
 
 #: Version of the agent-facing wire protocol: the observation schema and the
 #: action schema. Bump on any additive or breaking change to either.
-PROTOCOL_VERSION = "1"
+#:
+#: 2 -- terrain gained a BLOCKED class. Before this an occupied tile was reported
+#:      as ROUGH, which reads as buildable, so recorded episodes from version 1
+#:      contain routes planned through towns and are not comparable with later
+#:      ones.
+#: 3 -- the map stopped being the whole grid. `map.terrain` is now squares of
+#:      ground around the places a station can serve, and `map.terrain_changes`
+#:      carries what the agent has altered. Version 2 episodes also read a map
+#:      that was never re-read after a build, so they were planned against ground
+#:      that had stopped existing, and are not comparable with later ones.
+PROTOCOL_VERSION = "3"
 
 #: Version of the prompt template family used by default.
 DEFAULT_PROMPT_VERSION = "v1"
 
-#: Version of the default composite score formula.
-COMPOSITE_SCORE_VERSION = "CompositeScore-v1"
-
 #: OpenTTD release the ``openttd`` environment adapter is pinned against.
 OPENTTD_PINNED_VERSION = "14.1"
 
-#: Version of the deterministic reference simulator. Bump on any change to the
-#: simulation rules, because it invalidates previously recorded episodes.
-SIM_VERSION = "1.0.0"
 
 
 def version_manifest() -> dict[str, str]:
@@ -37,7 +41,5 @@ def version_manifest() -> dict[str, str]:
         "benchmark_version": BENCHMARK_VERSION,
         "protocol_version": PROTOCOL_VERSION,
         "prompt_version": DEFAULT_PROMPT_VERSION,
-        "composite_score_version": COMPOSITE_SCORE_VERSION,
         "openttd_pinned_version": OPENTTD_PINNED_VERSION,
-        "sim_version": SIM_VERSION,
     }

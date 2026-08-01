@@ -41,7 +41,16 @@ def peak_company_value(episode: EpisodeData) -> float:
     return max(series) if series else 0.0
 
 
-@metric("financial.net_worth", unit=GBP, description="Final cash minus outstanding loan.")
+@metric(
+    "financial.net_worth",
+    unit=GBP,
+    description=(
+        "Final cash minus outstanding loan. Read this alongside company_value: "
+        "OpenTTD floors company value at 1, so a company deep underwater and one "
+        "barely underwater both report the same headline, while net worth keeps "
+        "reporting how far under."
+    ),
+)
 def net_worth(episode: EpisodeData) -> float:
     return episode.final.financial.get("net_worth", 0)
 

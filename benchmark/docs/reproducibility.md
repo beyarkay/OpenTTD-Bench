@@ -2,87 +2,66 @@
 
 ## The claim, stated precisely
 
-A run is reproducible **bit-for-bit** given the tuple:
+The benchmark does **not** claim bit-for-bit reproducible episodes. It cannot, and
+saying otherwise would be the most damaging kind of false advertising for a
+measurement tool.
+
+What it does claim: **everything on the harness side is fixed and recorded**, so
+that when two runs differ, the difference is attributable to the model or to
+OpenTTD rather than to the harness having quietly changed. Every run records the
+tuple:
 
 ```
-(benchmark version, protocol version, environment version,
- scenario id + version, seed, model version, inference parameters,
+(benchmark version, protocol version, OpenTTD pinned version,
+ scenario id + version + digest, seed, model version, inference parameters,
  agent configuration digest, prompt version + template digest)
 ```
 
-Every element of that tuple is recorded in `manifest.json` for every run. Two runs
-that agree on all of it produce identical bytes in every recorded artefact.
+in `manifest.json`.
 
-Two honest qualifications, stated up front rather than buried:
+Three honest qualifications, stated up front rather than buried:
 
-1. **The claim holds for the `sim` environment.** Real OpenTTD is deterministic for
-   a given binary, but not across builds, platforms or point releases, and its
-   savegames are not portable. That is precisely why the benchmark ships its own
-   reference environment; see [openttd-setup.md](openttd-setup.md).
+1. **OpenTTD is deterministic for a given binary, not across builds.** The same
+   seed on the same 14.1 build on the same platform generates the same map. A
+   different build, platform or point release may not. The pinned version is
+   recorded so a mismatch is visible.
 2. **Model sampling is not under the benchmark's control.** Given identical inputs
-   a provider may still return different output. What the benchmark guarantees is
-   that *everything on its side* is fixed and recorded, so any variation is
-   attributable to the model rather than to the harness. This is why multi-seed
-   aggregation is mandatory rather than optional.
+   a provider may still return different output. This is why multi-seed
+   aggregation is mandatory rather than optional: a single episode is an anecdote.
+3. **There is no episode replay.** An episode cannot be re-executed from its
+   recorded actions and checked against the world it produced, because the model
+   is not deterministic and OpenTTD's economy is not re-derivable here.
+   `state_digest` is recorded as an empty string in the replay log — a deliberate
+   blank rather than a hash of something nobody can check.
 
-## How it is enforced
-
-**Canonical JSON.** Every artefact is written through `benchmark.core.jsonio`,
-which sorts keys, quantises floats to six decimals, collapses `-0.0`, and refuses
-non-finite values. Python's default JSON output leaks dict insertion order and
-float repr differences into the bytes; this does not.
-
-With one deliberate exception: **checkpoints are written at full float precision**
-(`quantise=False`). Quantising is right for an artefact that will be *compared* and
-wrong for one that will be *fed back into the simulator* — a station rating rounded
-in the seventh decimal changes the town growth it drives, and every turn after the
-resume drifts. This was found by a test that resumed a pre-built scenario and
-compared per-turn digests, and it is the reason that test exists.
-
-**Explicit RNG.** The simulator uses SplitMix64 (`benchmark.core.rng`), not
-`random`. It is identical on every platform and CPython version, its whole state is
-one 64-bit integer (so it checkpoints cleanly), and it is *splittable*: each
-subsystem draws from a labelled sub-stream, so adding a draw in one subsystem
-cannot shift the numbers another sees. That is what lets scenarios be added without
-invalidating recorded episodes for existing ones.
-
-**Stable iteration.** Every loop that can affect results iterates in sorted id
-order, never dict order, so behaviour cannot depend on insertion history.
-
-**No wall-clock, no host dependence.** Nothing in the simulation or the metrics
-reads the clock, the network, or the environment. Host details are recorded in the
-manifest for cost and latency context only; a determinism test asserts results do
-not depend on them.
-
-**Atomic writes.** Artefacts are written to a temp file and renamed, so any file
-that exists on disk is complete. Resume can therefore trust file presence.
-
-## Verifying it yourself
-
-```bash
-python -m benchmark verify results/<run-id>
-```
-
-This re-executes each episode's recorded accepted actions against a fresh
-environment at the same seed and compares the state digest after **every turn**
-against the digest recorded at the time. No model is involved, so a mismatch can
-only mean the environment is non-deterministic, the recorded actions are
-incomplete, or a version changed underneath the recording.
-
-```
-startup_classic seed 0: 48 turns, 66 actions, all state digests match
-...
-5/5 episodes reproduced exactly
-```
-
-`--lenient` compares digests only. The default additionally requires that every
-action accepted originally is accepted again, which catches an environment change
-that leaves the observable digest alone while altering what is permitted.
+   This is *not* because savegames do not work. They do, and resume uses them;
+   see below.
 
 ## Resume
 
-An interrupted run resumes without invalidating determinism. A checkpoint is
-trusted only when **all** of the following hold:
+An interrupted episode continues from OpenTTD's own savegame rather than starting
+over. After every completed turn the harness asks the game to save, and records
+the turn position beside it:
+
+```
+episodes/<scenario>/seed-<n>/
+  checkpoint.sav      OpenTTD's savegame
+  checkpoint.json     turn number, date, memory, last turn's feedback, digests
+```
+
+The savegame is written first and the JSON second, so a crash between them leaves
+a savegame with no checkpoint — which reads as "no checkpoint" and restarts the
+episode, rather than as a position pointing into a world that was never written.
+
+Measured against 14.1: `rcon save` writes the file, a server started with `-g` on
+it returns the same date, cash, loan and company, and the GameScript bridge
+reloads with it and answers. `tests/test_openttd.py::TestLiveSavegame` is that
+measurement; if it fails, resume is unsound and should be removed rather than
+patched.
+
+A checkpoint is trusted only when **all** of the following hold. Each guard exists
+because, if it differed, the recorded episode would be two experiments stitched
+together at the seam:
 
 | Check | Why |
 |---|---|
@@ -90,29 +69,69 @@ trusted only when **all** of the following hold:
 | Agent-config digest matches | Memory mode or prompt version changing mid-episode |
 | Provider-config digest matches | Same reason, for the model side |
 | Benchmark and protocol version match | Metric or observation definitions may differ |
-| The world snapshot's turn equals `turns_completed` | The snapshot describes the turn it was taken at; pairing it with a different transcript position would silently replay the wrong number of turns |
-| Recorded turns ≥ `turns_completed` | If the artefacts for the checkpointed turn are gone, no position can be paired with the snapshot, so the episode restarts |
+| Pinned OpenTTD version matches | A savegame from another build may load and still play differently |
+| Turn limit unchanged | The agent was told a horizon; changing it mid-episode changes the task |
+| Recorded turns reach the checkpoint | Otherwise there is no transcript position to pair the world with |
 
-On resume, turn directories recorded *after* the checkpoint are discarded and the
-replay log is truncated to the checkpointed turn: those turns ran, but the world
-they produced was never checkpointed, so they are re-run. The on-disk record
-therefore always describes exactly one coherent episode.
+Turns recorded *after* the checkpoint are discarded and the replay log truncated:
+they ran, but the world they produced was never saved, so they are re-played from
+the world that was.
 
 The checkpoint also carries the **previous turn's feedback block**, because that
 block belongs to the *next* prompt. A resume that dropped it would send a prompt
-subtly different from the one the uninterrupted run sent — and a model given a
-different prompt may act differently, which is exactly what resume must not change.
-This was a real bug, caught by comparing the four token-accounting metrics between
-a straight-through and a resumed episode.
+subtly different from the one an uninterrupted run sends — and a model given a
+different prompt may act differently, which is exactly what resume must not
+change.
 
-A resumed episode produces the same metrics and the same per-turn state digests as
-one that ran straight through. There are tests for both, and they compare digests
-rather than only metrics, because equal metrics can hide a diverged world.
+What resume does not promise is a byte-identical continuation. It cannot: the
+model is re-prompted and models are not deterministic. What it promises is that
+the world, scenario, harness, agent and model on the far side of the seam are the
+same ones as on the near side.
+
+## What is enforced
+
+**Canonical JSON.** Every artefact is written through `benchmark.core.jsonio`,
+which sorts keys, quantises floats to six decimals, collapses `-0.0`, and refuses
+non-finite values. Python's default JSON output leaks dict insertion order and
+float repr differences into the bytes; this does not. There are no exceptions —
+nothing written here is ever read back to continue a simulation from.
+
+**Stable iteration.** Every loop that can affect results iterates in sorted id
+order, never dict order, so behaviour cannot depend on insertion history.
+
+**No wall-clock, no host dependence in scoring.** Nothing in the metrics reads the
+clock, the network or the environment. Host details are recorded in the manifest
+for cost and latency context only.
+
+**Atomic writes.** Artefacts are written to a temp file and renamed, so any file
+that exists on disk is complete. That is what lets `episode.json`'s presence mean
+"this episode finished" — which is how a multi-seed run picks up after a crash
+without replaying the seeds it already has. Episodes themselves always start over;
+a half-finished one is discarded.
+
+**Scenario digests.** A scenario's digest covers everything that shapes the
+episode and excludes prose. Renaming a scenario does not invalidate recorded runs;
+changing its parameters does.
+
+## What the scenario asked for, and what it got
+
+OpenTTD's map generator does not honour every parameter a scenario can express.
+The adapter records the ones it cannot in `version_info` as
+`unhonoured_scenario_params`, so a run states what it asked for and did not get
+instead of appearing to have run a world it did not. See
+[openttd-setup.md](openttd-setup.md) for the measured behaviour of each knob.
+
+The load-bearing case: five scenarios ask for a **prebuilt network**
+(`bankruptcy_recovery`, `bankruptcy_recovery_hard`, `expansion_profitable`,
+`expansion_under_pressure`, `late_game`). OpenTTD has no way to seed one and the
+adapter has no build-out phase, so those episodes currently begin from an empty
+map like every other scenario. They should not be read as testing recovery or
+expansion until that is fixed.
 
 ## Inference parameters are not universally pinnable
 
 This deserves its own section because it is a real constraint that a benchmark
-claiming reproducibility must not paper over.
+claiming any kind of reproducibility must not paper over.
 
 Several current frontier models **reject** `temperature`, `top_p` and `top_k`
 outright, and reject fixed thinking-token budgets. So "pin the temperature to 0"

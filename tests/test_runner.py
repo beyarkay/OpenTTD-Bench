@@ -13,16 +13,18 @@ touching a network. The three acceptance criteria under test are:
 from __future__ import annotations
 
 import json
+from dataclasses import replace
 
 import pytest
 
 from benchmark.benchmark_runner.config import AgentConfig, ProviderConfig, RunConfig
 from benchmark.benchmark_runner.parsing import repair_instruction
-from benchmark.benchmark_runner.runner import BenchmarkRunner
+from benchmark.benchmark_runner.runner import BenchmarkRunner, RunnerError
 from benchmark.core.jsonio import read_json, read_jsonl, write_json
 from benchmark.providers.base import InferenceParams, ProviderError, ProviderRequestError
 from benchmark.providers.scripted import MockProvider
 from benchmark.scenarios import load_scenario
+from stub_environment import StubEnvironment
 from benchmark.version import BENCHMARK_VERSION, PROTOCOL_VERSION
 
 #: A script that builds something, misbehaves once, and then idles. The invalid
@@ -74,10 +76,20 @@ def make_config(
         ),
         inference=InferenceParams(thinking="none"),
         agent=AgentConfig(parse_retries=1, **agent_options),
-        scenarios=("startup_classic",),
+        scenarios=("default",),
         seeds=tuple(seeds),
         max_turns=turns,
         output_dir=str(tmp_path),
+    )
+
+
+@pytest.fixture(autouse=True)
+def _stub_environment(monkeypatch):
+    """Harness tests exercise the runner, not the game."""
+    import benchmark.benchmark_runner.runner as runner_module
+
+    monkeypatch.setattr(
+        runner_module, "create_environment", lambda **options: StubEnvironment(**options)
     )
 
 
@@ -92,7 +104,7 @@ def run(tmp_path):
 class TestArtefacts:
     def test_every_turn_records_all_six_artefacts(self, run, tmp_path):
         runner, _ = run
-        paths = runner.artifacts.episode_paths("startup_classic", 0)
+        paths = runner.artifacts.episode_paths("default", 0)
         turn_dirs = sorted(paths.turns_dir.iterdir())
         assert len(turn_dirs) == 4
         for turn_dir in turn_dirs:
@@ -108,19 +120,19 @@ class TestArtefacts:
 
     def test_the_recorded_prompt_is_the_prompt_that_was_sent(self, run, tmp_path):
         runner, _ = run
-        paths = runner.artifacts.episode_paths("startup_classic", 0)
+        paths = runner.artifacts.episode_paths("default", 0)
         prompt = (paths.turn_dir(1) / "prompt.txt").read_text(encoding="utf-8")
         sent = runner.provider.calls[0]
         assert all(message.content in prompt for message in sent)
 
     def test_the_recorded_response_is_verbatim(self, run):
         runner, _ = run
-        paths = runner.artifacts.episode_paths("startup_classic", 0)
+        paths = runner.artifacts.episode_paths("default", 0)
         assert (paths.turn_dir(1) / "response.txt").read_text(encoding="utf-8") == SCRIPT[0]
 
     def test_rejections_are_recorded_with_their_reasons(self, run):
         runner, _ = run
-        paths = runner.artifacts.episode_paths("startup_classic", 0)
+        paths = runner.artifacts.episode_paths("default", 0)
         parsed = read_json(paths.turn_dir(1) / "parsed_actions.json")
         assert parsed["parsed"]["ok"] is True
         records = parsed["validation"]
@@ -131,7 +143,7 @@ class TestArtefacts:
 
     def test_an_unparseable_reply_is_retried_and_the_retry_is_counted(self, run):
         runner, _ = run
-        paths = runner.artifacts.episode_paths("startup_classic", 0)
+        paths = runner.artifacts.episode_paths("default", 0)
         turn = read_json(paths.turn_dir(2) / "turn.json")
         # Turn 2's first reply was prose; the repair retry produced valid JSON.
         assert turn["parse_ok"] is True
@@ -143,8 +155,8 @@ class TestArtefacts:
         config = make_config(tmp_path, turns=3)
         config.provider.options["responses"] = ["not json", "still not json"]
         runner = BenchmarkRunner(config)
-        result = runner.run_episode(load_scenario("startup_classic"), 0)
-        paths = runner.artifacts.episode_paths("startup_classic", 0)
+        result = runner.run_episode(load_scenario("default"), 0)
+        paths = runner.artifacts.episode_paths("default", 0)
         runner.close()
 
         turn = read_json(paths.turn_dir(1) / "turn.json")
@@ -156,7 +168,7 @@ class TestArtefacts:
 
     def test_the_state_artefact_is_the_full_observation(self, run):
         runner, _ = run
-        paths = runner.artifacts.episode_paths("startup_classic", 0)
+        paths = runner.artifacts.episode_paths("default", 0)
         state = read_json(paths.turn_dir(1) / "state.json")
         assert state["protocol_version"] == PROTOCOL_VERSION
         assert state["map"]["terrain"]
@@ -164,11 +176,13 @@ class TestArtefacts:
 
     def test_the_replay_log_has_one_line_per_turn(self, run):
         runner, _ = run
-        paths = runner.artifacts.episode_paths("startup_classic", 0)
+        paths = runner.artifacts.episode_paths("default", 0)
         records = read_jsonl(paths.replay_file)
         assert len(records) == 4
         assert [record["turn"] for record in records] == [1, 2, 3, 4]
-        assert records[0]["state_digest"]
+        # No state digest: reproducing a recorded episode would need a portable
+        # savegame, and OpenTTD has none.
+        assert "state_digest" in records[0]
 
     def test_the_run_writes_both_a_report_and_machine_readable_json(self, run):
         runner, summary = run
@@ -185,14 +199,13 @@ class TestManifest:
         versions = manifest["versions"]
         assert versions["benchmark_version"] == BENCHMARK_VERSION
         assert versions["protocol_version"] == PROTOCOL_VERSION
-        assert versions["sim_version"]
         assert versions["openttd_pinned_version"]
         assert manifest["provider_config_digest"]
         assert manifest["agent_config"]["digest"]
         assert manifest["prompt"]["template_digest"]
         assert manifest["config"]["digest"]
         assert [entry["digest"] for entry in manifest["scenarios"]]
-        assert manifest["composite_score"]["version"] == "CompositeScore-v1"
+        assert manifest["headline_metric"] == "financial.company_value"
         assert manifest["host"]["python"]
         assert manifest["metric_catalogue"]
 
@@ -220,199 +233,6 @@ class TestManifest:
         assert first == second
 
 
-class CrashingProvider(MockProvider):
-    """A mock that dies partway through, the way a real outage would.
-
-    Interrupting an episode for real is the only honest way to test resume: a
-    checkpoint written by a *completed* episode is deleted on completion, so
-    reconstructing the situation by hand would be testing the test.
-    """
-
-    def __init__(self, model: str = "mock-1", *, crash_after: int = 3, **options) -> None:
-        super().__init__(model, **options)
-        self.crash_after = crash_after
-        self.turns_seen = 0
-
-    def generate(self, messages, params):
-        # Counted in turns, not calls: a parse-repair retry is a second call
-        # within the same turn, and crashing by call count would make the
-        # interruption point depend on the script's formatting mistakes.
-        if not messages[-1].content.startswith(_REPAIR_MARKER):
-            self.turns_seen += 1
-        if self.turns_seen > self.crash_after:
-            raise ProviderRequestError("simulated outage", status=500, retryable=False)
-        return super().generate(messages, params)
-
-
-def interrupt_episode(tmp_path, *, turns: int, crash_after: int, script=None) -> None:
-    """Start (or continue) an episode and let it die after ``crash_after`` turns."""
-    config = make_config(tmp_path, turns=turns, script=script)
-    runner = BenchmarkRunner(config)
-    runner._provider = CrashingProvider(
-        "mock-1",
-        crash_after=crash_after,
-        responses=list(config.provider.options["responses"]),
-        repeat_last=True,
-    )
-    with pytest.raises(ProviderError):
-        runner.run_episode(load_scenario("startup_classic"), 0)
-    runner.close()
-
-
-class TestResume:
-    def test_an_interrupted_episode_leaves_a_usable_checkpoint(self, tmp_path):
-        interrupt_episode(tmp_path, turns=6, crash_after=3)
-        runner = BenchmarkRunner(make_config(tmp_path, turns=6))
-        paths = runner.artifacts.episode_paths("startup_classic", 0)
-        runner.close()
-
-        assert not paths.is_complete
-        checkpoint = read_json(paths.checkpoint_file)
-        assert checkpoint["turns_completed"] == 3
-        assert checkpoint["environment"]["turn"] == 3
-
-    def test_a_resumed_episode_matches_one_that_ran_straight_through(self, tmp_path):
-        """Acceptance criterion 8, stated as an equality rather than a hope."""
-        straight = BenchmarkRunner(
-            make_config(tmp_path / "straight", turns=6, script=STEADY_SCRIPT)
-        )
-        reference = straight.run_episode(load_scenario("startup_classic"), 0)
-        straight.close()
-
-        interrupt_episode(
-            tmp_path / "resumed", turns=6, crash_after=3, script=STEADY_SCRIPT
-        )
-        resumed_runner = BenchmarkRunner(
-            make_config(tmp_path / "resumed", turns=6, script=STEADY_SCRIPT)
-        )
-        resumed = resumed_runner.run_episode(load_scenario("startup_classic"), 0)
-        resumed_runner.close()
-
-        assert resumed.resumed_from_turn == 3
-        assert resumed.episode.turn_count == reference.episode.turn_count
-        assert resumed.metrics == reference.metrics
-        assert resumed.composite["score"] == reference.composite["score"]
-
-    def test_the_replayed_digests_match_turn_for_turn(self, tmp_path):
-        """Equal metrics could hide a diverged world; equal digests cannot."""
-        straight = BenchmarkRunner(
-            make_config(tmp_path / "straight", turns=6, script=STEADY_SCRIPT)
-        )
-        straight.run_episode(load_scenario("startup_classic"), 0)
-        straight_paths = straight.artifacts.episode_paths("startup_classic", 0)
-        straight.close()
-
-        interrupt_episode(
-            tmp_path / "resumed", turns=6, crash_after=3, script=STEADY_SCRIPT
-        )
-        resumed_runner = BenchmarkRunner(
-            make_config(tmp_path / "resumed", turns=6, script=STEADY_SCRIPT)
-        )
-        resumed_runner.run_episode(load_scenario("startup_classic"), 0)
-        resumed_paths = resumed_runner.artifacts.episode_paths("startup_classic", 0)
-        resumed_runner.close()
-
-        expected = [record["state_digest"] for record in read_jsonl(straight_paths.replay_file)]
-        actual = [record["state_digest"] for record in read_jsonl(resumed_paths.replay_file)]
-        assert len(actual) == 6
-        assert actual == expected
-
-    def test_a_completed_episode_is_not_rerun(self, tmp_path):
-        config = make_config(tmp_path, turns=3)
-        first = BenchmarkRunner(config)
-        first.run_episode(load_scenario("startup_classic"), 0)
-        first.close()
-
-        second = BenchmarkRunner(config)
-        second.run_episode(load_scenario("startup_classic"), 0)
-        assert second.provider.calls == [], "a complete episode was re-run"
-        second.close()
-
-    def test_a_checkpoint_from_a_different_agent_config_is_refused(self, tmp_path):
-        """Resuming across a scaffolding change would silently mix two agents."""
-        interrupt_episode(tmp_path, turns=6, crash_after=3)
-        original = BenchmarkRunner(make_config(tmp_path, turns=6))
-        checkpoint = read_json(
-            original.artifacts.episode_paths("startup_classic", 0).checkpoint_file
-        )
-        original.close()
-
-        scenario = load_scenario("startup_classic")
-        other = BenchmarkRunner(make_config(tmp_path, turns=6, memory_mode="stateless"))
-        assert not other._checkpoint_is_usable(checkpoint, scenario)
-        other.close()
-
-    def test_a_checkpoint_from_a_different_scenario_is_refused(self, tmp_path):
-        interrupt_episode(tmp_path, turns=6, crash_after=3)
-        runner = BenchmarkRunner(make_config(tmp_path, turns=6))
-        paths = runner.artifacts.episode_paths("startup_classic", 0)
-        checkpoint = read_json(paths.checkpoint_file)
-        assert runner._checkpoint_is_usable(checkpoint, load_scenario("startup_classic"))
-        assert not runner._checkpoint_is_usable(checkpoint, load_scenario("startup_lean"))
-        runner.close()
-
-    def test_a_corrupt_checkpoint_restarts_rather_than_resuming(self, tmp_path):
-        interrupt_episode(tmp_path, turns=4, crash_after=2)
-        runner = BenchmarkRunner(make_config(tmp_path, turns=4))
-        paths = runner.artifacts.episode_paths("startup_classic", 0)
-        paths.checkpoint_file.write_text("{ this is not json", encoding="utf-8")
-
-        result = runner.run_episode(load_scenario("startup_classic"), 0)
-        runner.close()
-        assert result.resumed_from_turn == 0
-        assert result.episode.turn_count == 4
-
-    def test_a_checkpoint_ahead_of_the_artefacts_is_refused(self, tmp_path):
-        """The snapshot describes the turn it was taken at, so it cannot be paired
-        with an earlier transcript. Restarting is the only safe answer."""
-        interrupt_episode(tmp_path, turns=6, crash_after=4)
-        runner = BenchmarkRunner(make_config(tmp_path, turns=6))
-        paths = runner.artifacts.episode_paths("startup_classic", 0)
-        (paths.turn_dir(4) / "turn.json").unlink()
-
-        result = runner.run_episode(load_scenario("startup_classic"), 0)
-        runner.close()
-        assert result.resumed_from_turn == 0
-        assert result.episode.turn_count == 6
-
-    def test_a_turn_recorded_after_the_checkpoint_is_discarded(self, tmp_path):
-        """A turn that ran but was never checkpointed must be redone.
-
-        Faithfully staged rather than hand-edited: interrupt after two turns, keep
-        that checkpoint, let a third turn run, then put the two-turn checkpoint
-        back. That is exactly the on-disk state left by a crash between a turn's
-        artefacts and its checkpoint, since ``turn.json`` is written first.
-        """
-        interrupt_episode(tmp_path, turns=6, crash_after=2, script=STEADY_SCRIPT)
-        runner = BenchmarkRunner(make_config(tmp_path, turns=6, script=STEADY_SCRIPT))
-        paths = runner.artifacts.episode_paths("startup_classic", 0)
-        two_turn_checkpoint = paths.checkpoint_file.read_bytes()
-        runner.close()
-
-        # ``crash_after`` counts the turns *this* provider serves, and the resumed
-        # attempt starts at turn 3, so one more turn lands on disk.
-        interrupt_episode(tmp_path, turns=6, crash_after=1, script=STEADY_SCRIPT)
-        runner = BenchmarkRunner(make_config(tmp_path, turns=6, script=STEADY_SCRIPT))
-        assert runner.artifacts.completed_turns(paths) == 3
-        paths.checkpoint_file.write_bytes(two_turn_checkpoint)
-
-        result = runner.run_episode(load_scenario("startup_classic"), 0)
-        runner.close()
-        assert result.resumed_from_turn == 2
-        assert result.episode.turn_count == 6
-        assert len(read_jsonl(paths.replay_file)) == 6
-
-    def test_a_checkpoint_whose_world_disagrees_with_its_turn_count_is_refused(
-        self, tmp_path
-    ):
-        """Nothing downstream could detect this, so it has to be caught here."""
-        interrupt_episode(tmp_path, turns=6, crash_after=3)
-        runner = BenchmarkRunner(make_config(tmp_path, turns=6))
-        paths = runner.artifacts.episode_paths("startup_classic", 0)
-        checkpoint = read_json(paths.checkpoint_file)
-        checkpoint["turns_completed"] = 2
-        assert not runner._checkpoint_is_usable(checkpoint, load_scenario("startup_classic"))
-        runner.close()
 
 
 class TestMultipleSeeds:
@@ -423,10 +243,190 @@ class TestMultipleSeeds:
 
         aggregate = summary["aggregate"]
         assert aggregate["episode_count"] == 3
-        composite = aggregate["overall_composite"]
-        assert composite["n"] == 3
-        assert not composite["single_seed_warning"]
+        headline = aggregate["overall_headline"]
+        assert headline["n"] == 3
+        assert not headline["single_seed_warning"]
 
     def test_a_single_seed_summary_carries_its_warning(self, run):
         _, summary = run
-        assert summary["aggregate"]["overall_composite"]["single_seed_warning"]
+        assert summary["aggregate"]["overall_headline"]["single_seed_warning"]
+
+
+class TestResume:
+    """An interrupted episode continues from OpenTTD's savegame.
+
+    These use the stub, which stands in for the game's ``save``/``-g`` pair. The
+    real thing is covered by the live test in ``test_openttd.py``; what is under
+    test here is the runner's half of the contract -- what it writes, what it
+    refuses to continue from, and where it picks up.
+    """
+
+    def _interrupted(self, tmp_path, *, at_turn: int = 2, turns: int = 4):
+        """Run an episode and stop it partway, leaving a checkpoint behind."""
+        config = make_config(tmp_path, turns=turns)
+        runner = BenchmarkRunner(config)
+        paths = runner.artifacts.episode_paths("default", 0)
+
+        stop = RuntimeError("interrupted")
+        original = runner._run_turn
+
+        def failing(**kwargs):
+            if kwargs["turn_number"] > at_turn:
+                raise stop
+            return original(**kwargs)
+
+        runner._run_turn = failing
+        with pytest.raises(RuntimeError):
+            runner.run_episode(load_scenario("default"), 0)
+        runner.close()
+        return config, paths
+
+    def test_an_interrupted_episode_leaves_a_savegame_and_a_position(self, tmp_path):
+        _, paths = self._interrupted(tmp_path)
+        assert paths.savegame_file.exists(), "no savegame was written"
+        assert paths.checkpoint_file.exists(), "no checkpoint position was written"
+        assert read_json(paths.checkpoint_file)["turn"] == 2
+
+    def test_resuming_continues_from_the_checkpoint_rather_than_the_start(self, tmp_path):
+        config, paths = self._interrupted(tmp_path)
+        messages = []
+        runner = BenchmarkRunner(config, progress=messages.append)
+        result = runner.run_episode(load_scenario("default"), 0)
+        runner.close()
+
+        assert any("resuming from turn 2" in message for message in messages), messages
+        # The episode is whole: the turns before the interruption are carried
+        # forward rather than replayed, and the ones after it are played.
+        assert result.episode.turn_count == 4
+        assert [turn.turn for turn in result.episode.turns] == [1, 2, 3, 4]
+
+    def test_something_can_watch_a_run_turn_by_turn(self, tmp_path):
+        """A comparison page rebuilt only when a run ends describes a run that has
+        already finished. The hook lets a caller keep one current, without the
+        runner needing to know what it is keeping current."""
+        seen: list[int] = []
+        runner = BenchmarkRunner(
+            make_config(tmp_path, turns=3), after_turn=lambda: seen.append(1)
+        )
+        runner.run_episode(load_scenario("default"), 0)
+        runner.close()
+        assert len(seen) == 3, "the hook should fire once a turn"
+
+    def test_a_failing_watcher_does_not_fail_the_run(self, tmp_path):
+        """Watching a run must never be able to break it."""
+
+        def explode() -> None:
+            raise RuntimeError("the page blew up")
+
+        messages: list[str] = []
+        runner = BenchmarkRunner(
+            make_config(tmp_path, turns=2), progress=messages.append, after_turn=explode
+        )
+        result = runner.run_episode(load_scenario("default"), 0)
+        runner.close()
+        assert result.episode.turn_count == 2
+        assert any("the page blew up" in message for message in messages), messages
+
+    def test_a_finished_episode_clears_its_checkpoint(self, tmp_path):
+        config, paths = self._interrupted(tmp_path)
+        runner = BenchmarkRunner(config)
+        runner.run_episode(load_scenario("default"), 0)
+        runner.close()
+        assert not paths.checkpoint_file.exists()
+        assert not paths.savegame_file.exists(), "a finished episode kept its savegame"
+
+    def test_a_checkpoint_without_its_savegame_is_not_resumed(self, tmp_path):
+        """The pair is written savegame-first, so JSON alone means a torn write."""
+        config, paths = self._interrupted(tmp_path)
+        paths.savegame_file.unlink()
+        messages = []
+        runner = BenchmarkRunner(config, progress=messages.append)
+        result = runner.run_episode(load_scenario("default"), 0)
+        runner.close()
+        assert not any("resuming" in message for message in messages)
+        assert result.episode.turn_count == 4
+
+    def test_a_changed_scenario_discards_the_checkpoint(self, tmp_path):
+        """Resuming into a different world would blend two experiments."""
+        config, paths = self._interrupted(tmp_path)
+        checkpoint = read_json(paths.checkpoint_file)
+        checkpoint["scenario_digest"] = "something-else"
+        write_json(paths.checkpoint_file, checkpoint, indent=None)
+
+        messages = []
+        runner = BenchmarkRunner(config, progress=messages.append)
+        runner.run_episode(load_scenario("default"), 0)
+        runner.close()
+        assert any("scenario's parameters changed" in m for m in messages), messages
+
+    def test_a_changed_agent_config_discards_the_checkpoint(self, tmp_path):
+        config, paths = self._interrupted(tmp_path)
+        checkpoint = read_json(paths.checkpoint_file)
+        checkpoint["agent_config_digest"] = "different-agent"
+        write_json(paths.checkpoint_file, checkpoint, indent=None)
+
+        messages = []
+        runner = BenchmarkRunner(config, progress=messages.append)
+        runner.run_episode(load_scenario("default"), 0)
+        runner.close()
+        assert any("agent configuration changed" in m for m in messages), messages
+
+    def test_a_changed_openttd_version_discards_the_checkpoint(self, tmp_path):
+        """A savegame from another build may load and still play differently."""
+        config, paths = self._interrupted(tmp_path)
+        checkpoint = read_json(paths.checkpoint_file)
+        checkpoint["openttd_version"] = "13.0"
+        write_json(paths.checkpoint_file, checkpoint, indent=None)
+
+        messages = []
+        runner = BenchmarkRunner(config, progress=messages.append)
+        runner.run_episode(load_scenario("default"), 0)
+        runner.close()
+        assert any("OpenTTD version changed" in m for m in messages), messages
+
+    def test_the_feedback_block_survives_the_seam(self, tmp_path):
+        """That block belongs to the *next* prompt. Dropping it would send a
+        different prompt than an uninterrupted run sends, and a model given a
+        different prompt may act differently."""
+        _, paths = self._interrupted(tmp_path)
+        checkpoint = read_json(paths.checkpoint_file)
+        assert checkpoint["feedback"] is not None
+        assert checkpoint["feedback"]["action_results"]
+
+    def test_rerun_completed_ignores_checkpoints_entirely(self, tmp_path):
+        config, paths = self._interrupted(tmp_path)
+        fresh = replace(config, resume=False)
+        messages = []
+        runner = BenchmarkRunner(fresh, progress=messages.append)
+        runner.run_episode(load_scenario("default"), 0)
+        runner.close()
+        assert not any("resuming" in message for message in messages)
+
+
+class TestBridgeStability:
+    """The GameScript is part of the environment and is re-read every episode.
+
+    Editing it mid-run silently changes the game between episodes. That is not
+    hypothetical: it cost a 29-minute three-seed run, where an episode died on a
+    library import that the earlier episodes in the same run never had, and the
+    surviving episodes were a mix of two different bridges.
+    """
+
+    def test_a_run_records_the_bridge_it_played(self, run):
+        runner, summary = run
+        digest = summary["manifest"]["environment"]["bridge_digest"]
+        assert digest and len(digest) == 32
+
+    def test_changing_the_bridge_mid_run_stops_the_run(self, tmp_path, monkeypatch):
+        import benchmark.benchmark_runner.runner as runner_module
+
+        config = make_config(tmp_path, turns=2, seeds=(0, 1))
+        runner = BenchmarkRunner(config)
+        digests = iter(["a" * 32, "b" * 32])
+        monkeypatch.setattr(runner_module, "bridge_digest", lambda: next(digests))
+
+        scenario = load_scenario("default")
+        runner.run_episode(scenario, 0)
+        with pytest.raises(RunnerError, match="changed while this run was in progress"):
+            runner.run_episode(scenario, 1)
+        runner.close()

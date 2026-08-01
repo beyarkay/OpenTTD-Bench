@@ -130,6 +130,11 @@ class HeuristicProvider(Provider):
     #: Cash kept back so a downturn does not immediately bankrupt the company.
     CASH_RESERVE = 25_000
 
+    #: OpenTTD's default station catchment. Used to work out which industries a
+    #: station can actually collect from, since the observation reports industry
+    #: and station tiles but no membership between them.
+    CATCHMENT_TILES = 4
+
     #: Vehicles the baseline aims to put on each route. A route worked by one
     #: vehicle rarely covers its own maintenance, so this is budgeted for before
     #: the route is built rather than bought later out of whatever is left.
@@ -238,7 +243,15 @@ class HeuristicProvider(Provider):
         """Lay missing track for the first vehicle with an unreachable stop."""
         stations = {station["station_id"]: station for station in state.get("stations", [])}
         for vehicle in state.get("vehicles", []):
-            if vehicle.get("route_valid", True):
+            # There is no route_valid field, and defaulting it to True skipped
+            # every vehicle, so this repair never ran. A vehicle that is running
+            # but has not moved and has earned nothing is the observable stand-in.
+            stuck = (
+                vehicle.get("state") in ("RUNNING", "STOPPED")
+                and not int(vehicle.get("current_speed", 0) or 0)
+                and not int(vehicle.get("profit_this_year", 0) or 0)
+            )
+            if not stuck:
                 continue
             orders = vehicle.get("orders") or []
             if len(orders) < 2:
@@ -251,12 +264,7 @@ class HeuristicProvider(Provider):
                     continue
                 if second["station_id"] in (first.get("connected_to") or []):
                     continue
-                actions = self._connect(
-                    first["tile"],
-                    second["tile"],
-                    mode,
-                    list((state.get("map") or {}).get("terrain") or []),
-                )
+                actions = self._connect(first["tile"], second["tile"], mode)
                 if actions:
                     return actions, (
                         f"Repairing {vehicle['name']}: connecting {first['name']} to {second['name']}."
@@ -266,71 +274,116 @@ class HeuristicProvider(Provider):
     def _staff_routes(
         self, state: dict[str, Any], budget: int, rng: DeterministicRNG
     ) -> tuple[list[dict[str, Any]], str]:
-        """Buy vehicles for a connected pair of stations nobody is serving."""
-        served = {
-            order["station_id"]
-            for vehicle in state.get("vehicles", [])
-            for order in (vehicle.get("orders") or [])
-        }
+        """Buy vehicles for a pair of this company's stations that nothing serves.
+
+        OpenTTD has no notion of two stations being "connected", so the pair is
+        found by what is in range of each instead: a station beside a producer and
+        a station beside a consumer of the same cargo. That is the only reason
+        this baseline ever builds a pair, so the inference is sound.
+
+        It buys before any cargo is waiting, deliberately. An industry sends
+        nothing to a station until a vehicle has called there to load, so holding
+        out for waiting cargo first is a deadlock -- which is exactly what the
+        previous version did, and why the baseline never bought a single vehicle.
+        """
+        # How many vehicles already call at each station, rather than merely
+        # whether any does. Treating one truck as "served" left 769 units of coal
+        # stacked at a station behind two vehicles while the baseline went off and
+        # opened a fifth route.
+        serving: dict[int, int] = {}
+        for vehicle in state.get("vehicles", []):
+            for station_id in {
+                order["station_id"] for order in (vehicle.get("orders") or [])
+            }:
+                serving[station_id] = serving.get(station_id, 0) + 1
+
         depots = [depot for depot in state.get("depots", []) if depot.get("kind") == "TRUCK"]
-        if not depots:
+        stations = [
+            station
+            for station in state.get("stations", [])
+            if "TRUCK" in (station.get("kinds") or [station.get("kind")])
+        ]
+        if not depots or len(stations) < 2:
             return [], ""
 
-        # Do not buy into idle capacity. Routes here are usually limited by what
-        # the industry produces, not by how many vehicles are pointed at it, so
-        # adding vehicles while any sit idle just adds running cost. This single
-        # guard is the difference between a baseline that compounds and one that
-        # spends its way to insolvency.
+        industries = state.get("industries") or []
 
-        stations = {station["station_id"]: station for station in state.get("stations", [])}
-        for station in state.get("stations", []):
-            if station["station_id"] in served or station["kind"] != "TRUCK":
-                continue
-            for other_id in station.get("connected_to") or []:
-                other = stations.get(other_id)
-                if other is None:
+        def in_range(tile: Sequence[int]) -> list[dict[str, Any]]:
+            return [
+                industry
+                for industry in industries
+                if industry.get("tile")
+                and max(
+                    abs(int(industry["tile"][0]) - int(tile[0])),
+                    abs(int(industry["tile"][1]) - int(tile[1])),
+                )
+                <= self.CATCHMENT_TILES
+            ]
+
+        supplies = {
+            station["station_id"]: {
+                cargo
+                for industry in in_range(station["tile"])
+                for cargo in (industry.get("produces") or {})
+            }
+            for station in stations
+        }
+        accepts = {
+            station["station_id"]: {
+                cargo
+                for industry in in_range(station["tile"])
+                for cargo in (industry.get("accepts") or [])
+            }
+            for station in stations
+        }
+
+        # Worst backlog first, so the station drowning in cargo is reinforced
+        # before an untouched one is opened.
+        def backlog(station: dict[str, Any]) -> int:
+            return sum(int(amount) for amount in (station.get("waiting") or {}).values())
+
+        for load in sorted(stations, key=lambda s: -backlog(s)):
+            running = serving.get(load["station_id"], 0)
+            for drop in stations:
+                if drop["station_id"] == load["station_id"]:
                     continue
-                cargo = sorted(set(station.get("supplies", [])) & set(other.get("accepts", [])))
-                if not cargo:
+                shared = sorted(supplies[load["station_id"]] & accepts[drop["station_id"]])
+                if not shared:
                     continue
-                engine = self._pick_engine(state, "TRUCK", cargo[0])
+                cargo = shared[0]
+                engine = self._pick_engine(state, "TRUCK", cargo)
                 if engine is None:
                     continue
-                # Only buy against volume that actually exists. These routes are
-                # limited by what the industry produces, not by how many vehicles
-                # point at it, so buying a full complement for a station with
-                # nothing waiting just adds running cost for years. Waiting cargo
-                # is the one observable that tells the difference.
-                waiting = int((station.get("cargo_waiting") or {}).get(cargo[0], 0))
-                if waiting < engine["capacity"]:
+
+                # One vehicle to open the route, then as many more as the backlog
+                # OpenTTD reports warrants, less those already running it.
+                waiting = int((load.get("waiting") or {}).get(cargo, 0))
+                warranted = max(1, waiting // max(1, int(engine["capacity"])))
+                wanted = min(self.VEHICLES_PER_ROUTE, warranted) - running
+                if wanted < 1:
                     continue
+
                 affordable = int(budget // max(1, engine["cost"]))
-                warranted = max(1, waiting // max(1, engine["capacity"]))
-                depot = min(
-                    depots,
-                    key=lambda d: _distance(d["tile"], station["tile"]),
-                )
-                count = max(1, min(self.VEHICLES_PER_ROUTE, warranted, affordable))
-                if count < 1:
+                if affordable < 1:
                     return self._borrow(state, engine["cost"]), "Borrowing to buy a first vehicle."
+                count = max(1, min(wanted, affordable))
+                depot = min(depots, key=lambda d: _distance(d["tile"], load["tile"]))
                 return (
                     [
                         {
                             "action": "PurchaseVehicle",
-                            "depot_id": depot["depot_id"],
+                            "depot_tile": list(depot["tile"]),
                             "engine_id": engine["engine_id"],
                             "count": count,
+                            "cargo": cargo,
                             "orders": [
-                                {
-                                    "station_id": station["station_id"],
-                                    "flags": ["LOAD_ANY"],
-                                    "cargo": [cargo[0]],
-                                },
-                                {"station_id": other_id, "flags": ["UNLOAD_ALL"]},
+                                {"station_id": load["station_id"], "flags": ["LOAD_FULL"]},
+                                {"station_id": drop["station_id"], "flags": ["UNLOAD_ALL"]},
                             ],
                         }
                     ],
-                    f"Serving {station['name']} to {other['name']} with {count} vehicle(s).",
+                    f"Running {cargo} from {load['name']} to {drop['name']} "
+                    f"with {count} vehicle(s).",
                 )
         return [], ""
 
@@ -367,15 +420,13 @@ class HeuristicProvider(Provider):
             {"action": "BuildStation", "tile": source, "kind": "TRUCK"},
             {"action": "BuildStation", "tile": destination, "kind": "TRUCK"},
         ]
-        terrain = list((state.get("map") or {}).get("terrain") or [])
-        actions.extend(self._connect(source, destination, "ROAD", terrain))
+        actions.extend(self._connect(source, destination, "ROAD"))
 
         # The depot needs its own buildable tile, so the two station tiles just
         # claimed are treated as occupied when choosing it.
         map_info = state.get("map", {})
-        occupied = {tuple(station["tile"]) for station in state.get("stations", [])}
-        occupied |= {tuple(depot["tile"]) for depot in state.get("depots", [])}
-        occupied |= {tuple(source), tuple(destination)}
+        terrain = _terrain_lookup(map_info)
+        occupied = _occupied_tiles(state) | {tuple(source), tuple(destination)}
         depot_tile = _free_tile(
             source,
             occupied,
@@ -386,6 +437,11 @@ class HeuristicProvider(Provider):
         )
         if depot_tile is not None:
             actions.append({"action": "BuildDepot", "tile": depot_tile, "kind": "TRUCK"})
+            # A depot beside the road is not a depot on the road. Without this the
+            # vehicles bought here have nowhere to drive out to.
+            actions.append(
+                {"action": "ConnectRoad", "from": depot_tile, "to": list(source)}
+            )
         return actions, f"Opening a {cargo} route between {source} and {destination}."
 
     def _best_pair(
@@ -399,14 +455,15 @@ class HeuristicProvider(Provider):
         industry, so the longer haul wins. Ties break on identifiers, keeping the
         choice stable for a given observation.
         """
-        occupied = {tuple(station["tile"]) for station in state.get("stations", [])}
-        occupied |= {tuple(depot["tile"]) for depot in state.get("depots", [])}
+        occupied = _occupied_tiles(state)
         map_info = state.get("map", {})
         width = int(map_info.get("width", 64))
         height = int(map_info.get("height", 64))
-        terrain = list(map_info.get("terrain") or [])
+        terrain = _terrain_lookup(map_info)
 
-        industries = [i for i in state.get("industries", []) if i.get("open")]
+        # Every industry OpenTTD reports exists; a closed one is simply absent
+        # from the observation, so there is no flag to filter on.
+        industries = list(state.get("industries", []))
         candidates: list[tuple[float, int, int, list[int], list[int], str]] = []
 
         for producer in industries:
@@ -416,7 +473,8 @@ class HeuristicProvider(Provider):
             # never touched.
             if producer.get("served_by"):
                 continue
-            for cargo, rate in sorted((producer.get("produces") or {}).items()):
+            for cargo, production in sorted((producer.get("produces") or {}).items()):
+                rate = _production_rate(production)
                 if rate <= 0:
                     continue
                 sinks: list[tuple[list[int], int]] = [
@@ -435,10 +493,6 @@ class HeuristicProvider(Provider):
                     drop = _free_tile(sink_tile, occupied, width, height, terrain=terrain)
                     if load is None or drop is None:
                         continue
-                    # A route is only worth opening if a land path plausibly
-                    # exists; an L-shaped road across a lake never will.
-                    if not _land_path_exists(load, drop, terrain):
-                        continue
                     score = rate * (distance ** 0.75)
                     candidates.append(
                         (-score, producer["industry_id"], sink_id, load, drop, cargo)
@@ -454,29 +508,24 @@ class HeuristicProvider(Provider):
         start: Sequence[int],
         end: Sequence[int],
         mode: str,
-        terrain: Sequence[str] = (),
     ) -> list[dict[str, Any]]:
-        """An L-shaped route between two tiles, as two straight segments.
+        """Join two tiles, letting OpenTTD's pathfinder do the routing for road.
 
-        Picks whichever corner keeps both segments on land. Without this the route
-        can be laid across water, both segments get rejected, and the two stations
-        end up built but unconnected -- which is the single most expensive mistake
-        available in this environment.
+        The L-shaped pair of BuildRoad segments this used to emit could not work:
+        road cannot be laid out of a bay truck stop at all, so both segments were
+        refused and the baseline left every station it built unconnected. Rail
+        still uses the L, because ConnectRoad is road-only.
+
+        The L used to be screened against the terrain grid first, to avoid laying
+        it across a lake. The observation no longer carries the ground between two
+        places -- ConnectRoad's pathfinder is what reads that -- so the screening
+        is gone with it, and a rail L over water is refused by the game instead.
         """
-        action = "BuildRail" if mode == "RAIL" else "BuildRoad"
-        corners = [[end[0], start[1]], [start[0], end[1]]]
-        if terrain:
-            viable = [
-                corner
-                for corner in corners
-                if _straight_is_land(start, corner, terrain)
-                and _straight_is_land(corner, end, terrain)
-            ]
-            if not viable:
-                return []
-            corners = viable
+        if mode != "RAIL":
+            return [{"action": "ConnectRoad", "from": list(start), "to": list(end)}]
 
-        corner = corners[0]
+        action = "BuildRail"
+        corner = [end[0], start[1]]
         segments: list[dict[str, Any]] = []
         if corner != list(start):
             segments.append({"action": action, "from": list(start), "to": corner})
@@ -487,10 +536,12 @@ class HeuristicProvider(Provider):
     @staticmethod
     def _pick_engine(state: dict[str, Any], kind: str, cargo: str) -> dict[str, Any] | None:
         """The highest-capacity available engine of ``kind`` that carries ``cargo``."""
+        # Equality, not `in`: an engine's cargo is one label, and a containment
+        # test matches GOOD against GOODS and picks a lorry that cannot carry it.
         options = [
             engine
             for engine in state.get("available_engines", [])
-            if engine.get("kind") == kind and cargo in (engine.get("cargo") or [])
+            if engine.get("kind") == kind and engine.get("cargo") == cargo
         ]
         if not options:
             return None
@@ -519,17 +570,65 @@ def _distance(a: Sequence[int], b: Sequence[int]) -> int:
     return max(abs(a[0] - b[0]), abs(a[1] - b[1]))
 
 
-def _terrain_at(terrain: Sequence[str], x: int, y: int) -> str:
-    """Terrain code at a tile, or ``W`` when out of range.
+def _production_rate(production: Any) -> float:
+    """Units an industry put out last month.
 
-    Treating unknown tiles as water is the conservative choice: it makes the
+    OpenTTD reports production as a block per cargo -- last month's output, how
+    much of it was transported, how much is waiting -- so the rate has to be read
+    out of it rather than off the cargo key.
+    """
+    if isinstance(production, dict):
+        return float(production.get("last_month", 0) or 0)
+    try:
+        return float(production)
+    except (TypeError, ValueError):
+        return 0.0
+
+
+def _terrain_lookup(map_info: dict[str, Any]) -> dict[tuple[int, int], str]:
+    """The observation's terrain windows, flattened to one code per tile.
+
+    The observation gives ground as squares around the places a station can serve
+    rather than as a whole grid, so a tile is either inside one of them or unknown.
+    """
+    tiles: dict[tuple[int, int], str] = {}
+    for window in map_info.get("terrain") or []:
+        origin = window.get("origin") or [0, 0]
+        x0, y0 = int(origin[0]), int(origin[1])
+        for offset, row in enumerate(window.get("rows") or []):
+            for index, code in enumerate(str(row)):
+                tiles[(x0 + index, y0 + offset)] = code
+    for change in map_info.get("terrain_changes") or []:
+        if len(change) == 3:
+            tiles[(int(change[0]), int(change[1]))] = str(change[2])
+    return tiles
+
+
+def _terrain_at(terrain: dict[tuple[int, int], str], x: int, y: int) -> str:
+    """Terrain code at a tile, or ``W`` when the observation does not cover it.
+
+    Treating an uncovered tile as water is the conservative choice: it makes the
     baseline decline a site rather than propose a build that will be rejected.
     """
-    if 0 <= y < len(terrain):
-        row = terrain[y]
-        if 0 <= x < len(row):
-            return row[x]
-    return "W"
+    return terrain.get((x, y), "W")
+
+
+def _occupied_tiles(state: dict[str, Any]) -> set[tuple[int, int]]:
+    """Tiles nothing new can be built on.
+
+    Industry and town tiles carry buildings, so OpenTTD refuses a station there
+    with ``ERR_AREA_NOT_CLEAR``. The terrain grid does not say so -- it reports
+    the land under the building -- so the baseline has to read the object lists
+    instead. Building *on* the industry rather than beside it was what made every
+    route this baseline proposed get rejected.
+    """
+    tiles: set[tuple[int, int]] = set()
+    for group in ("stations", "depots", "industries", "towns"):
+        for entry in state.get(group) or []:
+            tile = entry.get("tile")
+            if isinstance(tile, (list, tuple)) and len(tile) == 2:
+                tiles.add((int(tile[0]), int(tile[1])))
+    return tiles
 
 
 def _free_tile(
@@ -539,11 +638,11 @@ def _free_tile(
     height: int,
     radius: int = 3,
     *,
-    terrain: Sequence[str] = (),
+    terrain: dict[tuple[int, int], str] | None = None,
 ) -> list[int] | None:
     """The cheapest nearby buildable, unoccupied tile, searched nearest-first.
 
-    Reads the terrain grid from the observation, so the baseline does not propose
+    Reads the terrain the observation covers, so the baseline does not propose
     builds on water. Ties break on coordinates, keeping the choice stable.
     """
     cost_order = {"F": 0, "R": 1, "H": 2, "M": 3}
@@ -556,6 +655,8 @@ def _free_tile(
             if (x, y) in occupied:
                 continue
             code = _terrain_at(terrain, x, y) if terrain else "F"
+            if code == "X":
+                continue
             if code == "W":
                 continue
             best.append((abs(dx) + abs(dy), cost_order.get(code, 4), x, y))
@@ -565,25 +666,3 @@ def _free_tile(
     return [best[0][2], best[0][3]]
 
 
-def _land_path_exists(start: Sequence[int], end: Sequence[int], terrain: Sequence[str]) -> bool:
-    """Whether either L-shaped route between two tiles stays on land.
-
-    The baseline only builds straight segments, so this is exactly the question
-    it needs answered -- not general reachability.
-    """
-    if not terrain:
-        return True
-    for corner in ((end[0], start[1]), (start[0], end[1])):
-        if _straight_is_land(start, corner, terrain) and _straight_is_land(corner, end, terrain):
-            return True
-    return False
-
-
-def _straight_is_land(start: Sequence[int], end: Sequence[int], terrain: Sequence[str]) -> bool:
-    dx = (end[0] > start[0]) - (end[0] < start[0])
-    dy = (end[1] > start[1]) - (end[1] < start[1])
-    steps = max(abs(end[0] - start[0]), abs(end[1] - start[1]))
-    for index in range(steps + 1):
-        if _terrain_at(terrain, start[0] + dx * index, start[1] + dy * index) == "W":
-            return False
-    return True

@@ -3,7 +3,7 @@
 This document is normative. An implementation that follows it will produce results
 comparable with any other implementation at the same `PROTOCOL_VERSION`.
 
-Current `PROTOCOL_VERSION`: **1**
+Current `PROTOCOL_VERSION`: **3**
 
 ## The loop
 
@@ -13,37 +13,73 @@ An episode is a `(scenario, seed)` pair run for a fixed number of turns. Each tu
 2. It renders a **prompt** from the observation, the agent's carried memory, and the
    previous turn's feedback.
 3. The model returns a **response envelope** containing zero or more actions.
-4. Each action passes **three validation stages**; accepted actions are executed
+4. Each action passes **two validation gates**; accepted actions are executed
    against the environment in the order given.
 5. Simulated time advances by exactly one turn.
 6. Metrics are snapshotted and six artefacts are written.
-7. A checkpoint is written, making the episode resumable from this point.
+7. OpenTTD saves the world and the harness records the turn beside it, making the
+   episode resumable from this point.
 
 The agent never sees pixels, never sees another company's internals, and has no
 channel to the harness other than the response envelope.
 
 ## Observation
 
-A JSON object. Fields the agent can rely on at protocol version 1:
+A JSON object. Fields the agent can rely on at protocol version 3:
 
 | Field | Meaning |
 |---|---|
-| `protocol_version` | Always `"1"` at this version |
+| `protocol_version` | Always `"3"` at this version |
 | `turn`, `turns_remaining`, `date`, `days_per_turn` | Position in the episode |
 | `cash`, `loan`, `max_loan`, `company_value`, `net_worth` | Company finances |
 | `revenue_last_turn`, `costs_last_turn`, `profit_last_turn` | Last turn's flow |
-| `map` | `width`, `height`, `terrain` (row strings), `terrain_codes` |
+| `map` | `width`, `height`, `station_coverage`, `terrain` (squares of ground), `terrain_changes`, `terrain_codes`. A tile is `WATER`, `BLOCKED` (occupied — nothing can be built), `FLAT`, `HILLY` or `MOUNTAIN` |
 | `goal` | The scenario's stated objective |
-| `vehicles`, `stations`, `depots` | Owned assets, with ids |
-| `industries`, `towns` | Sources and sinks, with `served_by` |
+| `vehicles` | Owned fleet: `vehicle_id`, `kind`, `engine_id`, `tile`, `orders`, `cargo`, speed, reliability, age, profit, `in_depot`, `stopped` |
+| `stations` | Owned stations: `station_id`, `name`, `tile`, `kinds` (a list — OpenTTD merges adjacent stops into one station), `kind` (the first), `waiting`, `ratings` |
+| `depots` | Owned depots: `tile`, `kind`, `mode`. A depot has no id — `tile` is how it is named, and what `PurchaseVehicle` takes as `depot_tile` |
+| `industries` | Sources and sinks: `industry_id`, `name`, `tile`, `accepts`, `produces` (a block per cargo: `last_month`, `transported`, `waiting`) |
+| `towns` | `town_id`, `name`, `tile`, `population`, `houses`, `rating` |
 | `competitors` | Rivals' **public** figures only |
-| `available_engines` | What can be bought this year |
-| `construction_costs` | Every price the agent needs to budget |
+| `available_engines` | What can be bought this year: `engine_id`, `name`, `kind`, `mode`, `cargo`, `capacity`, `cost`, `running_cost`, `max_speed`, `reliability` |
+| `terrain_legend` | What each one-character terrain code means |
 | `recent_events` | World events from recent turns |
 
-`map.terrain` is a list of strings, one per row: the class of tile `[x, y]` is
-`map.terrain[y][x]`. Withholding it would test guessing rather than planning — a
-human player can see the landscape, so the agent gets the structured equivalent.
+Two things this observation does **not** carry, stated here because their absence
+shapes what an agent can plan:
+
+- **No price list.** OpenTTD quotes construction costs by attempting the build, so
+  an agent budgets from engine `cost` and from what its accepted actions charged,
+  not from a table.
+- **No catchment or connectivity.** Stations do not report which industries and
+  towns they cover, nor which other stations they reach. Coverage has to be
+  inferred from distance, and whether two stations are connected has to be
+  inferred from whether vehicles between them actually deliver.
+
+### The map
+
+A human player can see the landscape, so the agent gets the structured
+equivalent — withholding it would test guessing rather than planning. What it
+does not get is the whole grid every turn. On a default 256×256 map that is
+67,074 bytes, two thirds of the observation, byte-identical from one turn to the
+next.
+
+`map.terrain` is instead a list of squares, one around each industry, town,
+station and depot. Each has an `origin` of `[x0, y0]` and `rows`, so the class of
+tile `[x, y]` inside it is `rows[y - y0][x - x0]` — the same indexing as the full
+grid, over a smaller area. Squares already contained in another are dropped.
+
+The radius is `map.station_coverage` (OpenTTD's own
+`GSStation.GetCoverageRadius`, which the game's catchment settings decide) plus
+one tile for the road or track reaching the station. Beyond that there is nothing
+to show: a station only collects from inside its catchment, and `ConnectRoad`
+hands the ground *between* two places to OpenTTD's pathfinder, which the agent
+never has to inspect.
+
+`map.terrain_changes` lists every tile that differs from the map as the episode
+found it, as `[x, y, code]`. Measured against the opening map rather than the
+previous turn, so something built in month two is still reported in month twenty,
+and a resumed episode reports the same set as an unbroken one.
 
 ## Response envelope
 
@@ -64,7 +100,7 @@ recorded parse failure and a formatting-repair retry, never a guessed action.
 
 ## Actions
 
-20 action types across five categories, tabulated in full under
+21 action types across five categories, tabulated in full under
 [Action reference](#action-reference) below. `python -m benchmark list actions`
 prints the same list with complete schemas; `python -m benchmark export-schema DIR`
 writes them as JSON Schema.
@@ -80,19 +116,18 @@ Two rules that trip up new agents:
 
 ## Validation
 
-Every action passes three gates. A rejection at any gate is recorded *with an
+Every action passes two gates. A rejection at either is recorded *with an
 explanation* and fed back to the agent on the next turn.
 
 | Stage | Question | Example rejection |
 |---|---|---|
 | `schema` | Well-formed action of a known type? | `unknown action 'BuildTrain'; did you mean 'BuildRail'?` |
-| `semantic` | Consistent with the current observation? | `order 0 refers to station 7, which does not exist` |
-| `environment` | Does the world accept it? | `tile (32, 8) is water; use BuildBridge to cross it` |
+| `environment` | Does OpenTTD accept it? | `ERR_AREA_NOT_CLEAR` |
 
-The semantic stage exists because the environment can only answer "no", whereas
-the observation is enough to explain *why* in the agent's own terms. Where a rule
-needs authoritative world state the environment is the source of truth and the
-semantic stage lets it through.
+There was once a stage between them that re-checked an action against the
+observation. It is gone: every such check is a second implementation of a rule
+OpenTTD already owns, and it can disagree with the one that actually decides.
+OpenTTD's own refusals are better feedback than a pre-check would synthesise.
 
 ## Memory
 
@@ -135,6 +170,10 @@ turns/turn-0001/
 `turn.json` is written last, so its presence means the turn's record is complete.
 Resume relies on that invariant.
 
+Alongside them, per episode: `checkpoint.sav` (OpenTTD's own savegame) and
+`checkpoint.json` (the turn position), written in that order and deleted when the
+episode finishes.
+
 ## Action reference
 
 <!-- BEGIN GENERATED: actions -->
@@ -164,7 +203,7 @@ Required fields are shown in bold. Every action is an exact JSON object; unknown
 
 | Action | Fields | Mutating | Description |
 |---|---|---|---|
-| `PurchaseVehicle` | `count`, **`depot_id`**, **`engine_id`**, `name`, `orders` | yes | Buy a vehicle from a depot and give it a route. The engine must be available in the current year and match the depot's mode. |
+| `PurchaseVehicle` | `cargo`, `count`, **`depot_tile`**, **`engine_id`**, `name`, `orders` | yes | Buy a vehicle from a depot and give it a route. The engine must be available in the current year and match the depot's mode. |
 | `SellVehicle` | **`vehicle_id`** | yes | Sell a vehicle for its depreciated value. It must be stopped in a depot. |
 | `ModifyOrders` | **`orders`**, **`vehicle_id`** | yes | Replace a vehicle's schedule wholesale. |
 | `SendVehicleToDepot` | **`vehicle_id`** | yes | Order a vehicle to the nearest depot for servicing, which restores reliability. |
@@ -174,8 +213,9 @@ Required fields are shown in bold. Every action is an exact JSON object; unknown
 
 | Action | Fields | Mutating | Description |
 |---|---|---|---|
-| `BuildRail` | `direction`, **`from`**, **`to`** | yes | Lay rail track along the straight line between two tiles. Both tiles must share a row, a column or a 45-degree diagonal. |
-| `BuildRoad` | **`from`**, **`to`** | yes | Lay road along the straight line between two tiles. |
+| `BuildRail` | `direction`, **`from`**, **`to`** | yes | Lay rail track along the straight line between two tiles. Both tiles must share a row, a column or a 45-degree diagonal, and both endpoints must be clear land -- a station or depot is entered from the track tile beside it, so lay track up to its neighbour rather than onto it. |
+| `BuildRoad` | **`from`**, **`to`** | yes | Lay road along the straight line between two tiles. The two tiles must share an x or a y: diagonals are refused. Both endpoints must be clear land -- a station or depot is entered from the road tile beside it, so lay road up to its neighbour rather than onto it. |
+| `ConnectRoad` | **`from`**, **`to`** | yes | Connect two tiles by road, letting OpenTTD's own pathfinder choose the route. It goes around obstacles and bridges or tunnels where it must, so unlike BuildRoad the tiles between need not be clear or in a straight line. Prefer this for joining two places; use BuildRoad only for a specific short segment. Reports how many tiles, bridges and tunnels it built and what they cost. |
 | `BuildStation` | **`kind`**, `length`, `name`, `platforms`, **`tile`** | yes | Build a station. Its catchment area collects cargo from nearby towns and industries. |
 | `BuildDepot` | **`kind`**, **`tile`** | yes | Build a depot, where vehicles of the matching mode are bought and serviced. |
 | `BuildBridge` | **`from`**, **`mode`**, **`to`** | yes | Bridge the gap between two tiles, crossing water or lower ground. |

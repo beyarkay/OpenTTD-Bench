@@ -1,6 +1,9 @@
 {
   "run_name": "local-qwen",
-  "environment": "sim",
+  "environment_options": {
+    "allow_preview": true,
+    "work_dir": "/tmp/openttd-bench/local-vllm"
+  },
   "provider": {
     "name": "local",
     "model": "Qwen/Qwen3-32B",
@@ -12,8 +15,16 @@
       "supports_thinking": false
     }
   },
-  "inference": { "thinking": "none", "temperature": 0.0, "seed": 7, "max_output_tokens": 8192 },
-  "agent": { "memory_mode": "stateful", "memory_budget_tokens": "64k" },
+  "inference": {
+    "thinking": "none",
+    "temperature": 0.0,
+    "seed": 7,
+    "max_output_tokens": 8192
+  },
+  "agent": {
+    "memory_mode": "stateful",
+    "memory_budget_tokens": "64k"
+  },
   "suite": "all",
   "output_dir": "results"
 }

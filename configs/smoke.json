@@ -1,11 +1,27 @@
 {
   "run_name": "smoke",
-  "environment": "sim",
-  "provider": { "name": "heuristic", "model": "heuristic-v1" },
-  "inference": { "thinking": "none", "max_output_tokens": 4096 },
-  "agent": { "memory_mode": "stateful", "memory_budget_tokens": "16k" },
-  "scenarios": ["startup_classic"],
-  "seeds": [0],
+  "environment_options": {
+    "allow_preview": true,
+    "work_dir": "/tmp/openttd-bench/smoke"
+  },
+  "provider": {
+    "name": "heuristic",
+    "model": "heuristic-v1"
+  },
+  "inference": {
+    "thinking": "none",
+    "max_output_tokens": 4096
+  },
+  "agent": {
+    "memory_mode": "stateful",
+    "memory_budget_tokens": "16k"
+  },
+  "scenarios": [
+    "default"
+  ],
+  "seeds": [
+    0
+  ],
   "max_turns": 8,
   "output_dir": "results"
 }

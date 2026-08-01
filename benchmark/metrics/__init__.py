@@ -14,7 +14,7 @@ Design rules, all of which follow from the brief's non-goals:
   recompute the leaderboard from the raw traces.
 * **Objective by default.** Metrics tagged ``subjective=True`` are heuristics whose
   definition is a judgement call. They are computed and published, but reported in
-  a separate section and excluded from the composite score.
+  a separate section, and are never presented as a score.
 * **Total.** Every metric returns a number for every episode. A metric that cannot
   be computed returns its documented neutral value rather than being absent, so
   aggregation never has to reason about holes.

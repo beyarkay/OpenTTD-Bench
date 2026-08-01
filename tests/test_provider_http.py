@@ -271,6 +271,18 @@ class TestRetries:
                 anthropic(server).generate(MESSAGES, PARAMS)
 
 
+@pytest.fixture
+def _stub_environment(monkeypatch):
+    """These tests drive the provider over HTTP; the game is not the subject."""
+    import benchmark.benchmark_runner.runner as runner_module
+    from stub_environment import StubEnvironment
+
+    monkeypatch.setattr(
+        runner_module, "create_environment", lambda **options: StubEnvironment(**options)
+    )
+
+
+@pytest.mark.usefixtures("_stub_environment")
 class TestEpisodeAgainstAModelShapedServer:
     """A whole episode driven over HTTP, which is the closest thing to a real run
     that does not need credentials."""
@@ -287,7 +299,7 @@ class TestEpisodeAgainstAModelShapedServer:
             ),
             inference=InferenceParams(thinking="medium", max_output_tokens=1024),
             agent=AgentConfig(parse_retries=1),
-            scenarios=("startup_classic",),
+            scenarios=("default",),
             seeds=(0,),
             max_turns=turns,
             output_dir=str(tmp_path),
@@ -321,7 +333,7 @@ class TestEpisodeAgainstAModelShapedServer:
             assert "<state>" in request["messages"][0]["content"]
 
         run_dir = sorted(tmp_path.glob("*/"))[0]
-        turn = read_json(run_dir / "episodes" / "startup_classic" / "seed-0" /
+        turn = read_json(run_dir / "episodes" / "default" / "seed-0" /
                          "turns" / "turn-0001" / "parsed_actions.json")
         assert turn["reasoning"] == "Nothing worth building yet."
         assert turn["validation"][0]["action"]["action"] == "SkipTurn"
@@ -357,7 +369,7 @@ class TestEpisodeAgainstAModelShapedServer:
         # One turn, one repair retry configured: two calls, both recorded.
         assert requests == 2
         run_dir = sorted(tmp_path.glob("*/"))[0]
-        turn = read_json(run_dir / "episodes" / "startup_classic" / "seed-0" /
+        turn = read_json(run_dir / "episodes" / "default" / "seed-0" /
                          "turns" / "turn-0001" / "turn.json")
         assert turn["parse_ok"] is False
         assert turn["provider_calls"] == 2

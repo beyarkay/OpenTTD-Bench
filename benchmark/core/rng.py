@@ -1,16 +1,18 @@
 """Deterministic, platform-independent random number generation.
 
 Python's :mod:`random` is deterministic for a given interpreter, but its
-guarantees are not part of the language spec and the Mersenne Twister state is
-large and awkward to checkpoint. The simulator needs an RNG that is:
+guarantees are not part of the language spec, so a run recorded on one CPython
+version could not be relied on to repeat on another. Anything in the harness that
+needs randomness and must repeat exactly wants an RNG that is:
 
 * identical on every platform and CPython version,
-* cheap to serialise (one 64-bit integer) so it can be checkpointed and resumed,
-* *splittable*, so independent subsystems (map generation, breakdowns, events)
-  draw from independent streams and adding a draw in one subsystem cannot shift
-  the numbers another subsystem sees.
+* cheap to serialise -- one 64-bit integer,
+* *splittable*, so independent callers draw from independent streams and adding a
+  draw in one place cannot shift the numbers another sees.
 
-``DeterministicRNG`` implements SplitMix64, which satisfies all three.
+``DeterministicRNG`` implements SplitMix64, which satisfies all three. Its one
+consumer today is the heuristic baseline, which must play a given observation the
+same way every time to be usable as a floor.
 """
 
 from __future__ import annotations

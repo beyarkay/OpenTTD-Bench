@@ -6,8 +6,8 @@ Layout rules that follow from the brief rather than from taste:
   mean;
 * a small-sample warning is rendered next to any figure computed from fewer than
   three seeds;
-* the composite score is always displayed *with* its constituent groups, so it can
-  never be quoted from this report without its working;
+* the headline is OpenTTD's own company value, not a score this benchmark
+  invented, so there is nothing to calibrate and nothing to argue about;
 * subjective metrics live in their own clearly marked section, after the objective
   ones, with their heuristic definitions attached.
 """
@@ -20,7 +20,7 @@ from typing import Any, Iterable
 from .. import metrics as metrics_module
 from ..metrics import CATEGORIES
 from .assets import style_tag
-from .charts import bar_chart, line_chart
+from .charts import bar_chart, chart_library_tag, line_chart, reset_chart_ids
 
 
 def _escape(value: object) -> str:
@@ -37,11 +37,19 @@ def _number(value: float, decimals: int = 3) -> str:
     return f"{value:,.{decimals}f}"
 
 
+#: OpenTTD reports this for any company whose worth would be zero or less.
+HEADLINE_FLOOR = 1.0
+
+
 def render_run_report(summary: dict[str, Any]) -> str:
     """Render a complete run report as a single HTML document."""
+    # Canvas ids come from a counter; restarting it keeps a re-rendered
+    # report byte-identical to the first one.
+    reset_chart_ids()
     manifest = summary.get("manifest") or {}
     aggregate = summary.get("aggregate") or {}
-    overall = aggregate.get("overall_composite") or {}
+    overall = aggregate.get("overall_headline") or {}
+    supporting = aggregate.get("overall_supporting") or {}
     provider = manifest.get("provider") or {}
     config = manifest.get("config") or {}
     catalogue = {entry["name"]: entry for entry in manifest.get("metric_catalogue") or []}
@@ -50,11 +58,11 @@ def render_run_report(summary: dict[str, Any]) -> str:
 
     body: list[str] = []
     body.append(_header(summary, manifest, provider))
-    body.append(_tiles(summary, overall))
+    body.append(_tiles(summary, overall, supporting))
     body.append(_reproducibility(manifest))
     body.append(_family_section(aggregate))
     body.append(_scenario_table(aggregate))
-    body.append(_composite_section(manifest, aggregate))
+    body.append(_progress_charts(summary))
     body.append(_metric_sections(aggregate, catalogue))
     body.append(_episode_charts(summary))
     body.append(_failures(summary))
@@ -71,7 +79,11 @@ def _document(*, title: str, body: str) -> str:
         "<!doctype html>\n"
         '<html lang="en"><head><meta charset="utf-8">'
         '<meta name="viewport" content="width=device-width, initial-scale=1">'
-        f"<title>{_escape(title)}</title>{style_tag()}</head>"
+        # The plotting library goes in the head, not at the end of the body. Each
+        # chart emits an inline script that registers itself, and those run as the
+        # body is parsed -- so the registry has to exist before any of them, or
+        # every registration throws and no chart is ever drawn.
+        f"<title>{_escape(title)}</title>{style_tag()}{chart_library_tag()}</head>"
         f'<body><div class="wrap">{body}</div></body></html>\n'
     )
 
@@ -90,19 +102,24 @@ def _header(summary: dict[str, Any], manifest: dict[str, Any], provider: dict[st
     )
 
 
-def _tiles(summary: dict[str, Any], overall: dict[str, Any]) -> str:
+def _tiles(summary: dict[str, Any], overall: dict[str, Any], supporting: dict[str, Any]) -> str:
     usage = summary.get("usage") or {}
     episodes = summary.get("episode_count", 0)
     warning = overall.get("single_seed_warning") or ""
-    composite_note = f"n={overall.get('n', 0)}"
+    note = f"n={overall.get('n', 0)}"
     if warning:
-        composite_note += " &mdash; see warning"
+        note += " &mdash; see warning"
 
     tiles = [
         (
-            "Composite score",
-            f"{overall.get('mean', 0):.3f}",
-            f"95% CI {overall.get('ci95_low', 0):.3f}&ndash;{overall.get('ci95_high', 0):.3f} ({composite_note})",
+            "Company value",
+            _money(overall.get("mean", 0)),
+            f"95% CI {_money(overall.get('ci95_low', 0))}&ndash;{_money(overall.get('ci95_high', 0))} ({note})",
+        ),
+        (
+            "Net worth",
+            _money(supporting.get("mean", 0)),
+            "cash minus loan &mdash; unclamped, so it keeps counting below zero",
         ),
         ("Episodes", f"{episodes}", f"{summary.get('failed_episode_count', 0)} failed"),
         ("Inference cost", f"${summary.get('cost_usd', 0):.2f}", "0 when price is unknown"),
@@ -115,6 +132,15 @@ def _tiles(summary: dict[str, Any], overall: dict[str, Any]) -> str:
         for label, value, note in tiles
     )
     block = f'<div class="tiles">{cells}</div>'
+    # A company value at the floor is not "almost broke even": OpenTTD reports it
+    # for anything worth zero or less, so every underwater company looks the same.
+    if float(overall.get("mean", 0)) <= HEADLINE_FLOOR:
+        block += (
+            '<div class="warning"><strong>At OpenTTD\'s floor.</strong> Company value '
+            "bottoms out at £1 &mdash; the game reports it for any company worth zero or "
+            "less, so it cannot say how far underwater this one is. Read net worth "
+            "instead, which keeps counting downwards.</div>"
+        )
     if warning:
         block += (
             f'<div class="warning"><strong>Small sample:</strong> {_escape(warning)}. '
@@ -125,6 +151,7 @@ def _tiles(summary: dict[str, Any], overall: dict[str, Any]) -> str:
 
 def _reproducibility(manifest: dict[str, Any]) -> str:
     config = manifest.get("config") or {}
+    versions = manifest.get("versions") or {}
     inference = config.get("inference") or {}
     agent = manifest.get("agent_config") or {}
     prompt = manifest.get("prompt") or {}
@@ -133,7 +160,7 @@ def _reproducibility(manifest: dict[str, Any]) -> str:
     pricing = provider.get("pricing") or {}
 
     rows = [
-        ("Environment", f"<code>{_escape(config.get('environment', '?'))}</code>"),
+        ("OpenTTD", f"<code>{_escape(versions.get('openttd_pinned_version', '?'))}</code>"),
         ("Model", f"<code>{_escape(provider.get('model', '?'))}</code>"),
         ("Endpoint", f"<code>{_escape(provider.get('endpoint') or 'n/a')}</code>"),
         ("Config digest", f"<code>{_escape(config.get('digest', '?'))}</code>"),
@@ -195,15 +222,15 @@ def _family_section(aggregate: dict[str, Any]) -> str:
     rows = "".join(
         f"<tr><td>{_escape(name)}</td>"
         f'<td class="num">{data.get("n", 0)}</td>'
-        f'<td class="num">{data.get("mean", 0):.3f}</td>'
-        f'<td class="num">{data.get("median", 0):.3f}</td>'
-        f'<td class="num">{data.get("ci95_low", 0):.3f}&ndash;{data.get("ci95_high", 0):.3f}</td>'
+        f'<td class="num">{_money(data.get("mean", 0))}</td>'
+        f'<td class="num">{_money(data.get("median", 0))}</td>'
+        f'<td class="num">{_money(data.get("ci95_low", 0))}&ndash;{_money(data.get("ci95_high", 0))}</td>'
         f'<td class="num">{data.get("cv", 0):.3f}</td></tr>'
         for name, data in sorted(families.items())
     )
     return (
-        "<h2>Composite by scenario family</h2>"
-        f'<div class="panel">{bar_chart(items, title="Composite score by family", error_bars=intervals)}'
+        "<h2>Company value by scenario family</h2>"
+        f'<div class="panel">{bar_chart(items, title="Mean company value by family", error_bars=intervals, x_label="GBP")}'
         '<div class="scroll"><table><thead><tr><th>Family</th><th class="num">n</th>'
         '<th class="num">mean</th><th class="num">median</th><th class="num">95% CI</th>'
         '<th class="num">CV</th></tr></thead>'
@@ -217,10 +244,11 @@ def _scenario_table(aggregate: dict[str, Any]) -> str:
         return ""
     rows: list[str] = []
     for scenario_id, data in sorted(scenarios.items()):
-        composite = data.get("composite") or {}
-        value = (data.get("metrics") or {}).get("financial.company_value") or {}
+        headline = data.get("headline") or {}
+        supporting = data.get("supporting") or {}
+        gained = (data.get("metrics") or {}).get("growth.value_growth") or {}
         survived = (data.get("metrics") or {}).get("robustness.survived") or {}
-        warning = composite.get("single_seed_warning") or ""
+        warning = headline.get("single_seed_warning") or ""
         badge = (
             f'<span class="pill bad" title="{_escape(warning)}">low n</span>' if warning else ""
         )
@@ -228,64 +256,27 @@ def _scenario_table(aggregate: dict[str, Any]) -> str:
             f"<tr><td>{_escape(scenario_id)} {badge}</td>"
             f"<td>{_escape(data.get('family', ''))}</td>"
             f'<td class="num">{data.get("n", 0)}</td>'
-            f'<td class="num">{composite.get("mean", 0):.3f}</td>'
-            f'<td class="num">{composite.get("ci95_low", 0):.3f}&ndash;{composite.get("ci95_high", 0):.3f}</td>'
-            f'<td class="num">{_money(value.get("mean", 0))}</td>'
+            f'<td class="num">{_money(headline.get("mean", 0))}</td>'
+            f'<td class="num">{_money(headline.get("ci95_low", 0))}&ndash;{_money(headline.get("ci95_high", 0))}</td>'
+            f'<td class="num">{_money(supporting.get("mean", 0))}</td>'
+            f'<td class="num">{_money(gained.get("mean", 0))}</td>'
             f'<td class="num">{survived.get("mean", 0) * 100:.0f}%</td></tr>'
         )
     return (
         "<h2>Per-scenario results</h2>"
         '<div class="panel"><div class="scroll"><table><thead><tr>'
         '<th>Scenario</th><th>Family</th><th class="num">seeds</th>'
-        '<th class="num">composite</th><th class="num">95% CI</th>'
-        '<th class="num">company value</th><th class="num">survived</th>'
+        '<th class="num">company value</th><th class="num">95% CI</th>'
+        '<th class="num">net worth</th><th class="num">value gained</th>'
+        '<th class="num">survived</th>'
         f"</tr></thead><tbody>{''.join(rows)}</tbody></table></div>"
-        '<p class="small muted">Company value is the mean across seeds. '
-        "Survived is the share of seeds that reached the turn limit without bankruptcy.</p>"
+        '<p class="small muted">Company value is OpenTTD\'s own figure at the end of '
+        "the episode, meaned across seeds, and floors at £1. Net worth is cash minus loan: "
+        "unclamped and signed, so it is the one to read once a company goes underwater. "
+        "Value gained subtracts the starting value, so scenarios that begin with different "
+        "capital stay comparable. Survived is the share of seeds that reached the turn "
+        "limit without bankruptcy.</p>"
         "</div>"
-    )
-
-
-def _composite_section(manifest: dict[str, Any], aggregate: dict[str, Any]) -> str:
-    definition = manifest.get("composite_score") or {}
-    groups = definition.get("groups") or {}
-    scenarios = aggregate.get("scenarios") or {}
-
-    # Average each composite group across scenarios so the roll-up is always shown
-    # next to what produced it.
-    totals: dict[str, list[float]] = {}
-    for data in scenarios.values():
-        for name, value in ((data.get("composite") or {}).get("group_scores") or {}).items():
-            totals.setdefault(name, []).append(float(value))
-    group_rows = "".join(
-        f"<tr><td>{_escape(name)}</td>"
-        f'<td class="num">{info.get("weight", 0):.2f}</td>'
-        f'<td class="num">{(sum(totals.get(name, [0.0])) / max(1, len(totals.get(name, [1])))):.3f}</td>'
-        f"<td>{_escape(', '.join(component['metric'] for component in info.get('components', [])))}</td></tr>"
-        for name, info in sorted(groups.items())
-    )
-    components = "".join(
-        f"<tr><td>{_escape(component['metric'])}</td>"
-        f"<td>{_escape(name)}</td>"
-        f'<td class="num">{component.get("weight", 0):.3f}</td>'
-        f"<td><code>{_escape(component.get('transform', ''))}</code></td>"
-        f'<td class="num">{_number(component.get("anchor", 0))}</td>'
-        f'<td class="small">{_escape(component.get("description", ""))}</td></tr>'
-        for name, info in sorted(groups.items())
-        for component in info.get("components", [])
-    )
-    return (
-        f"<h2>Composite score &mdash; {_escape(definition.get('version', 'unversioned'))}</h2>"
-        f'<div class="panel"><p class="small muted">{_escape(definition.get("note", ""))}</p>'
-        f'<p class="small muted">{_escape(definition.get("normalisation", ""))}</p>'
-        '<div class="scroll"><table><thead><tr><th>Group</th><th class="num">weight</th>'
-        '<th class="num">mean score</th><th>constituent metrics</th></tr></thead>'
-        f"<tbody>{group_rows}</tbody></table></div>"
-        "<details><summary>Full component definitions</summary>"
-        '<div class="scroll"><table><thead><tr><th>Metric</th><th>Group</th>'
-        '<th class="num">weight</th><th>transform</th><th class="num">anchor</th>'
-        "<th>notes</th></tr></thead>"
-        f"<tbody>{components}</tbody></table></div></details></div>"
     )
 
 
@@ -329,7 +320,7 @@ def _metric_sections(aggregate: dict[str, Any], catalogue: dict[str, Any]) -> st
         if category == "subjective":
             preamble = (
                 '<div class="warning"><strong>Heuristic measures.</strong> These encode '
-                "specific judgement calls, are excluded from the composite score, and should "
+                "specific judgement calls, are never presented as a score, and should "
                 "not be compared across models without reading each definition. The raw "
                 "traces are preserved so alternative definitions can be computed.</div>"
             )
@@ -344,15 +335,82 @@ def _metric_sections(aggregate: dict[str, Any], catalogue: dict[str, Any]) -> st
     return "<h2>All metrics</h2>" + "".join(sections)
 
 
+#: Charts drawn over turns, as (heading, y-axis label, series keys). Grouped so
+#: quantities that share a scale share a chart -- cash against company value is a
+#: comparison, cash against vehicle count is two lines and one useless axis.
+_PROGRESS_CHARTS: tuple[tuple[str, str, tuple[str, ...], bool], ...] = (
+    # Net worth is on this chart deliberately: company value floors at £1, so it
+    # is the only line that keeps moving once a company goes underwater.
+    ("Money", "GBP", ("cash", "company_value", "net_worth", "loan"), True),
+    ("Earnings per turn", "GBP", ("revenue", "costs", "profit"), True),
+    ("Fleet", "count", ("vehicles", "idle_vehicles"), False),
+    ("Network built", "count", ("stations", "depots", "road_tiles", "rail_tiles"), False),
+    # Delivered against waiting: a rising backlog beside flat deliveries is a
+    # network collecting more than it can carry, which neither line shows alone.
+    ("Cargo moved and waiting", "units", ("units_delivered", "cargo_waiting"), False),
+    ("Places reached", "count", ("towns_served", "industries_connected"), False),
+    ("Actions per turn", "count", ("actions_proposed", "actions_rejected"), False),
+)
+
+#: Most lines drawn on one chart. Beyond this the chart stops being readable, and
+#: a silently truncated chart would imply a run smaller than the one that ran.
+_MAX_SERIES = 10
+
+
+def _progress_charts(summary: dict[str, Any]) -> str:
+    """Time-series charts over an episode's turns.
+
+    The tables above report where an episode ended up. These show how it got
+    there, which is the part a long-horizon benchmark is actually about: a
+    company that climbed steadily and one that spiked and collapsed can finish on
+    the same number.
+    """
+    episodes = [item for item in summary.get("episodes") or [] if item.get("series")]
+    if not episodes:
+        return ""
+
+    episodes = sorted(episodes, key=lambda item: (item["scenario_id"], item["seed"]))
+    shown, dropped = episodes[:_MAX_SERIES], len(episodes) - _MAX_SERIES
+
+    blocks: list[str] = []
+    for title, y_label, keys, money in _PROGRESS_CHARTS:
+        series: list[tuple[str, list[float]]] = []
+        for episode in shown:
+            label_stem = (
+                f"{episode['scenario_id']}/s{episode['seed']}" if len(shown) > 1 else ""
+            )
+            for key in keys:
+                values = [float(value) for value in (episode["series"].get(key) or [])]
+                if not values or not any(values):
+                    continue
+                name = f"{key} {label_stem}".strip() if label_stem else key
+                series.append((name.replace("_", " "), values))
+        if series:
+            blocks.append(
+                line_chart(series, title=title, y_label=y_label, x_label="turn", money=money)
+            )
+
+    if not blocks:
+        return ""
+
+    note = (
+        f'<p class="small muted">Showing {len(shown)} of {len(episodes)} episodes; '
+        f"{dropped} omitted to keep the charts readable. Every episode is in "
+        "<code>run_summary.json</code>.</p>"
+        if dropped > 0
+        else ""
+    )
+    return (
+        "<h2>Over the episode</h2>"
+        f'<div class="panel">{"".join(blocks)}{note}</div>'
+    )
+
+
 def _episode_charts(summary: dict[str, Any]) -> str:
     episodes = summary.get("episodes") or []
     if not episodes:
         return ""
-    ranked = sorted(episodes, key=lambda item: -float(item.get("composite", 0)))[:12]
-    items = [
-        (f"{item['scenario_id']}/s{item['seed']}", float(item.get("composite", 0)))
-        for item in ranked
-    ]
+    ranked = sorted(episodes, key=lambda item: -float(item.get("company_value", 0)))[:12]
     values = [
         (f"{item['scenario_id']}/s{item['seed']}", float(item.get("company_value", 0)))
         for item in ranked
@@ -362,8 +420,8 @@ def _episode_charts(summary: dict[str, Any]) -> str:
         '<div class="warning"><strong>Single runs.</strong> Individual episodes are shown for '
         "diagnosis only. A single episode is never a model score &mdash; use the aggregated "
         "figures above.</div>"
-        f'<div class="panel">{bar_chart(items, title="Composite score, best 12 episodes")}'
-        f'{bar_chart(values, title="Final company value, same episodes")}</div>'
+        f'<div class="panel">{bar_chart(values, title="Final company value, best 12 episodes")}'
+        "</div>"
     )
 
 

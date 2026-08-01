@@ -91,7 +91,7 @@ def metrics_table() -> str:
         if category == "subjective":
             note = (
                 " These are heuristics whose definition is a judgement call. They are "
-                "excluded from the composite score and reported separately."
+                "never presented as a score, and reported separately."
             )
         lines.append(f"### {heading} ({len(in_category)}){note}")
         lines.append("")

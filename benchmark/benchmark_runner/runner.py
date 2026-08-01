@@ -9,15 +9,20 @@ The loop for one turn is deliberately linear and fully recorded:
 5. validate and execute each action through the three-stage validator
 6. advance simulated time by one turn
 7. snapshot metrics, write the six artefacts, append to the replay log
-8. checkpoint, so the episode can resume from exactly here
+8. checkpoint: ask OpenTTD to save the world, and record the position in it
 
-Resume correctness is the subtle part. A checkpoint is only trusted when the
-scenario digest, agent-config digest and provider digest all match the current
-run, because resuming an episode into a different configuration would produce a
-result that is a blend of two experiments while claiming to be one. Partially
-written turn directories are discarded and the replay log is truncated to the
-checkpointed turn, so the on-disk record always describes exactly one coherent
-episode.
+Resume works through OpenTTD's own savegames. This file previously said it could
+not, on the grounds that savegames "are not portable" -- that was asserted rather
+than measured, and it is wrong. Measured against 14.1: ``rcon save`` writes a
+file, a server started with ``-g`` on it comes back at the same date with the
+same company and money, and the GameScript bridge reloads with it and answers.
+
+What resume does *not* claim is that a continued episode is byte-identical to an
+uninterrupted one. It cannot be: the model is re-prompted, and models are not
+deterministic. What the checkpoint guards protect is narrower and achievable --
+that the world, scenario, harness, agent and provider on the far side of the seam
+are the same ones as on the near side, so the two halves belong to one experiment.
+A checkpoint failing any of those guards is discarded and the episode restarts.
 """
 
 from __future__ import annotations
@@ -27,20 +32,27 @@ import sys
 import time
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import Any, Callable
+from typing import TYPE_CHECKING, Any, Callable
+
+if TYPE_CHECKING:
+    from ..env.openttd.adapter import OpenTTDEnvironment
 
 from .. import metrics as metrics_module
 from ..core.jsonio import read_json
 from ..env import create_environment
-from ..env.base import Environment
-from ..metrics.aggregate import aggregate_run
-from ..metrics.composite import compute_composite, definition as composite_definition
-from ..metrics.episode import EpisodeData, TurnData
+from ..env.openttd.adapter import bridge_digest
+from ..metrics.aggregate import HEADLINE_METRIC, aggregate_run
+from ..metrics.episode import EpisodeData, TurnData, turn_series
 from ..prompts import PromptBuilder, TurnFeedback
 from ..providers import create_provider
 from ..providers.base import Completion, Message, Provider, ProviderError, Usage
 from ..scenarios import Scenario, load_scenario, load_suite
-from ..version import BENCHMARK_VERSION, PROTOCOL_VERSION, version_manifest
+from ..version import (
+    BENCHMARK_VERSION,
+    OPENTTD_PINNED_VERSION,
+    PROTOCOL_VERSION,
+    version_manifest,
+)
 from .artifacts import EpisodePaths, RunArtifacts
 from .config import RunConfig
 from .memory import AgentMemory, TurnMemory
@@ -64,17 +76,13 @@ class EpisodeResult:
     episode: EpisodeData
     metrics: dict[str, float] = field(default_factory=dict)
     metric_errors: dict[str, str] = field(default_factory=dict)
-    composite: dict[str, Any] = field(default_factory=dict)
-    resumed_from_turn: int = 0
 
     def to_dict(self) -> dict[str, Any]:
         return {
             "scenario_id": self.scenario_id,
             "seed": self.seed,
-            "resumed_from_turn": self.resumed_from_turn,
             "metrics": self.metrics,
             "metric_errors": self.metric_errors,
-            "composite": self.composite,
             "episode": self.episode.to_dict(),
         }
 
@@ -82,13 +90,25 @@ class EpisodeResult:
 class BenchmarkRunner:
     """Executes a :class:`~benchmark.benchmark_runner.config.RunConfig`."""
 
-    def __init__(self, config: RunConfig, *, progress: ProgressFn | None = None) -> None:
+    def __init__(
+        self,
+        config: RunConfig,
+        *,
+        progress: ProgressFn | None = None,
+        after_turn: "Callable[[], None] | None" = None,
+    ) -> None:
         self.config = config
         self.artifacts = RunArtifacts(config.output_path)
         self.prompts = PromptBuilder(config.agent.prompt_version)
         self.validator = ActionValidator(max_actions_per_turn=config.agent.max_actions_per_turn)
         self._progress = progress or (lambda message: None)
+        #: Called once a turn's artefacts are on disk. Exists so a caller can keep
+        #: something outside the run up to date -- a comparison page, say --
+        #: without the runner having to know what that something is.
+        self._after_turn = after_turn or (lambda: None)
         self._provider: Provider | None = None
+        #: The bridge digest this run started with; see :meth:`run_episode`.
+        self._run_bridge_digest: str | None = None
 
     # ==================================================================
     # Provider
@@ -127,8 +147,12 @@ class BenchmarkRunner:
                 "template_digest": self.prompts.template_digest,
             },
             "environment": {
-                "name": self.config.environment or "(from scenario)",
+                "name": "openttd",
                 "options": dict(self.config.environment_options),
+                # The GameScript is re-read from the repository at the start of
+                # every episode, so it is part of the environment and can change
+                # underneath a run. Recorded here and checked per episode.
+                "bridge_digest": bridge_digest(),
             },
             "scenarios": [
                 {
@@ -142,7 +166,7 @@ class BenchmarkRunner:
                 for scenario in scenarios
             ],
             "metric_catalogue": metrics_module.catalogue(),
-            "composite_score": composite_definition(),
+            "headline_metric": HEADLINE_METRIC,
             "host": {
                 # Recorded for cost and wall-time context only. Results must not
                 # depend on any of it -- the determinism tests assert that.
@@ -164,16 +188,6 @@ class BenchmarkRunner:
 
     def _seeds_for(self, scenario: Scenario) -> tuple[int, ...]:
         return tuple(self.config.seeds) if self.config.seeds else scenario.seeds
-
-    def _environment_name(self, scenario: Scenario) -> str:
-        """Which environment an episode runs in.
-
-        The run config wins when it names one, so ``--environment openttd`` does
-        what it says; otherwise the scenario's own declaration is honoured. The
-        previous order meant a scenario default always won and the flag silently
-        did nothing.
-        """
-        return self.config.environment or scenario.environment or "sim"
 
     def _turns_for(self, scenario: Scenario) -> int:
         return self.config.max_turns or scenario.total_turns
@@ -257,10 +271,21 @@ class BenchmarkRunner:
             self._progress(f"{label}: already complete, skipping")
             return self._load_completed(paths)
 
+        # The bridge is reinstalled from the repository every episode. If it
+        # changed since the run started, the episodes before and after are
+        # playing different games, and averaging them averages two experiments.
+        current_bridge = bridge_digest()
+        if self._run_bridge_digest is None:
+            self._run_bridge_digest = current_bridge
+        elif current_bridge != self._run_bridge_digest:
+            raise RunnerError(
+                "the GameScript bridge changed while this run was in progress "
+                f"({self._run_bridge_digest} -> {current_bridge}). Episodes before "
+                "and after the change played different games, so the run is not one "
+                "experiment. Start it again."
+            )
+
         total_turns = self._turns_for(scenario)
-        environment = create_environment(
-            self._environment_name(scenario), **self.config.environment_options
-        )
         memory = AgentMemory(
             mode=self.config.agent.memory_mode,
             budget_tokens=self.config.agent.memory_budget_tokens,
@@ -269,74 +294,52 @@ class BenchmarkRunner:
 
         effective_scenario = _ScenarioView(scenario, total_turns)
         turn_records: list[TurnData] = []
-        start_turn = 0
         initial_financial: dict[str, Any] = {}
-        resumed_feedback: TurnFeedback | None = None
 
-        # Checkpointing needs both a request and an environment that can honour it.
-        # Real OpenTTD cannot: its savegames are not portable, so a checkpoint would
-        # promise a resumable episode it could not deliver.
-        checkpointing = self.config.resume and environment.supports_checkpointing
-        if self.config.resume and not checkpointing:
-            self._progress(
-                f"{label}: {environment.name} cannot checkpoint, so this episode "
-                "runs without resume support"
-            )
+        checkpoint = self._usable_checkpoint(paths, scenario, total_turns)
+        options = dict(self.config.environment_options)
+        if checkpoint is not None:
+            options["load_savegame"] = str(paths.savegame_file)
+        environment = create_environment(**options)
 
-        checkpoint = self.artifacts.read_checkpoint(paths) if checkpointing else None
-        checkpoint_turn = int(checkpoint["turns_completed"]) if checkpoint else 0
-        recorded_turns = self.artifacts.completed_turns(paths)
-        if checkpoint and recorded_turns < checkpoint_turn:
-            # The world snapshot in the checkpoint describes turn
-            # ``checkpoint_turn``. If the artefacts for that turn are missing, the
-            # snapshot cannot be paired with any turn we could resume from --
-            # continuing would silently graft a later world onto an earlier
-            # transcript. ``turn.json`` is written before the checkpoint, so this
-            # only happens if artefacts were removed after the fact.
-            self._progress(
-                f"{label}: checkpoint claims {checkpoint_turn} turns but only "
-                f"{recorded_turns} are recorded; restarting episode"
-            )
-            checkpoint = None
-
-        if checkpoint and self._checkpoint_is_usable(checkpoint, scenario):
-            start_turn = checkpoint_turn
-            # Discard any turn recorded after the checkpoint: those turns ran, but
-            # the world they produced was never checkpointed.
-            self.artifacts.discard_turns_after(paths, start_turn)
-            self.artifacts.truncate_replay(paths, start_turn)
-
-            environment.reset(effective_scenario, seed)
-            environment.restore(checkpoint["environment"])
-            memory.restore(checkpoint["memory"])
-            initial_financial = dict(checkpoint["initial_financial"])
-            # The feedback block belongs to the *next* prompt, so a resume that
-            # dropped it would send a subtly different prompt than the run that
-            # continued straight through -- and a model given a different prompt
-            # may act differently, which is precisely what resume must not change.
-            resumed_feedback = (
-                TurnFeedback.from_dict(checkpoint["feedback"])
-                if checkpoint.get("feedback")
-                else None
-            )
-            turn_records = self._load_turn_records(paths, start_turn)
-            self._progress(f"{label}: resuming from turn {start_turn}")
-        else:
-            if checkpoint:
-                self._progress(f"{label}: checkpoint incompatible, restarting episode")
-            for stale in (paths.replay_file,):
-                if stale.exists():
-                    stale.unlink()
+        if checkpoint is None:
+            # Start over: drop anything an interrupted attempt left behind, so the
+            # recorded episode describes one run rather than the tail of another.
+            if paths.replay_file.exists():
+                paths.replay_file.unlink()
             self.artifacts.discard_turns_after(paths, 0)
-            environment.reset(effective_scenario, seed)
+            self.artifacts.clear_checkpoint(paths)
+            resume_from = 0
+        else:
+            resume_from = int(checkpoint["turn"])
+            # Turns after the checkpoint ran, but the world they made was never
+            # saved, so they are re-played from the world that was.
+            self.artifacts.discard_turns_after(paths, resume_from)
+            self.artifacts.truncate_replay(paths, resume_from)
+            turn_records = self._load_turn_records(paths, resume_from)
+            initial_financial = dict(checkpoint.get("initial_financial") or {})
+            memory.restore(checkpoint.get("memory") or {})
+            self._progress(
+                f"{label}: resuming from turn {resume_from} of {total_turns} "
+                f"({checkpoint.get('date', '?')})"
+            )
+
+        environment.reset(effective_scenario, seed)
+        if checkpoint is not None:
+            environment.restore_turn(checkpoint)
+        else:
             initial_financial = self._financial_snapshot(environment)
 
         episode_started = time.monotonic()
-        feedback: TurnFeedback | None = resumed_feedback
+        feedback: TurnFeedback | None = (
+            TurnFeedback.from_dict(checkpoint["feedback"])
+            if checkpoint and checkpoint.get("feedback")
+            else None
+        )
         termination = "turn_limit"
 
         try:
-            for turn_index in range(start_turn, total_turns):
+            for turn_index in range(resume_from, total_turns):
                 turn_number = turn_index + 1
                 record, feedback, done, reason = self._run_turn(
                     environment=environment,
@@ -348,26 +351,24 @@ class BenchmarkRunner:
                     feedback=feedback,
                 )
                 turn_records.append(record)
-                if checkpointing:
-                    self.artifacts.write_checkpoint(
-                        paths,
-                        {
-                            "turns_completed": turn_number,
-                            "scenario_digest": scenario.digest,
-                            "agent_config_digest": self.config.agent.digest,
-                            "provider_config_digest": self.provider.config_digest(),
-                            "benchmark_version": BENCHMARK_VERSION,
-                            "protocol_version": PROTOCOL_VERSION,
-                            "initial_financial": initial_financial,
-                            "environment": environment.snapshot(),
-                            "memory": memory.snapshot(),
-                            "feedback": feedback.to_dict() if feedback else None,
-                        },
-                    )
+                # Never let watching a run interfere with running it.
+                try:
+                    self._after_turn()
+                except Exception as error:  # noqa: BLE001
+                    self._progress(f"{label}: after-turn hook failed: {error}")
                 if done:
                     termination = reason or "done"
                     self._progress(f"{label}: ended early at turn {turn_number} ({termination})")
                     break
+                self._write_checkpoint(
+                    environment=environment,
+                    paths=paths,
+                    scenario=scenario,
+                    memory=memory,
+                    feedback=feedback,
+                    initial_financial=initial_financial,
+                    total_turns=total_turns,
+                )
         finally:
             environment.close()
 
@@ -388,14 +389,11 @@ class BenchmarkRunner:
             episode=episode,
             metrics=values,
             metric_errors=errors,
-            composite=compute_composite(values).to_dict(),
-            resumed_from_turn=start_turn,
         )
         self.artifacts.write_episode(paths, result.to_dict())
         self._progress(
             f"{label}: done in {episode.turn_count} turns, "
-            f"value £{int(episode.final.company_value):,}, "
-            f"composite {result.composite.get('score', 0):.3f}"
+            f"company value £{int(episode.final.company_value):,}"
         )
         return result
 
@@ -404,7 +402,7 @@ class BenchmarkRunner:
     def _run_turn(
         self,
         *,
-        environment: Environment,
+        environment: "OpenTTDEnvironment",
         scenario: Scenario,
         paths: EpisodePaths,
         memory: AgentMemory,
@@ -485,6 +483,13 @@ class BenchmarkRunner:
             metrics=turn_metrics,
             turn_record=turn.to_dict(),
         )
+        # A picture of the map as it stands, so a buildout can be watched rather
+        # than only read off a chart. Best effort by design: the environment
+        # returns None when it cannot draw one, and a turn without a frame is a
+        # gap in a replay rather than a failed episode.
+        capture = getattr(environment, "capture_map", None)
+        if capture is not None:
+            capture(paths.turn_dir(turn_number) / "map.png")
         self.artifacts.append_replay(
             paths,
             {
@@ -498,13 +503,10 @@ class BenchmarkRunner:
                     for record in records
                     if not record.accepted
                 ],
-                # The digest is derived from a snapshot, so an environment that
-                # cannot checkpoint cannot produce one. Recording an empty string
-                # is what `verify` reads as "unverified", which is the truth --
-                # far better than inventing a digest nothing can check.
-                "state_digest": (
-                    environment.state_digest() if environment.supports_checkpointing else ""
-                ),
+                # Reproducing a recorded episode would need a portable savegame,
+                # which OpenTTD does not have. An empty digest says so; inventing
+                # one nothing can check would be worse.
+                "state_digest": "",
             },
         )
 
@@ -561,19 +563,16 @@ class BenchmarkRunner:
     # -- snapshots ---------------------------------------------------------
 
     @staticmethod
-    def _financial_snapshot(environment: Environment) -> dict[str, Any]:
-        getter = getattr(environment, "financial_snapshot", None)
-        return dict(getter()) if callable(getter) else {}
+    def _financial_snapshot(environment: "OpenTTDEnvironment") -> dict[str, Any]:
+        return dict(environment.financial_snapshot())
 
     @staticmethod
-    def _logistics_snapshot(environment: Environment) -> dict[str, Any]:
-        getter = getattr(environment, "logistics_snapshot", None)
-        return dict(getter()) if callable(getter) else {}
+    def _logistics_snapshot(environment: "OpenTTDEnvironment") -> dict[str, Any]:
+        return dict(environment.logistics_snapshot())
 
     @staticmethod
-    def _infrastructure_snapshot(environment: Environment) -> dict[str, Any]:
-        getter = getattr(environment, "infrastructure_snapshot", None)
-        return dict(getter()) if callable(getter) else {}
+    def _infrastructure_snapshot(environment: "OpenTTDEnvironment") -> dict[str, Any]:
+        return dict(environment.infrastructure_snapshot())
 
     @staticmethod
     def _turn_metrics(turn: TurnData) -> dict[str, Any]:
@@ -599,37 +598,116 @@ class BenchmarkRunner:
 
     # -- resume support ----------------------------------------------------
 
-    def _checkpoint_is_usable(self, checkpoint: dict[str, Any], scenario: Scenario) -> bool:
-        """Whether a checkpoint belongs to exactly this experiment."""
-        expected = {
+    def _write_checkpoint(
+        self,
+        *,
+        environment: "OpenTTDEnvironment",
+        paths: EpisodePaths,
+        scenario: Scenario,
+        memory: AgentMemory,
+        feedback: TurnFeedback | None,
+        initial_financial: dict[str, Any],
+        total_turns: int,
+    ) -> None:
+        """Save the world and the position in it, after a completed turn.
+
+        The savegame goes first and the JSON second, so a crash between them
+        leaves a savegame with no checkpoint -- which reads as "no checkpoint" and
+        restarts the episode, rather than as a position pointing into a world that
+        was never written.
+
+        The previous turn's feedback is part of the checkpoint because that block
+        belongs to the *next* prompt. A resume that dropped it would send a prompt
+        subtly different from the one an uninterrupted run sends, and a model given
+        a different prompt may act differently -- which is exactly what resume must
+        not change.
+
+        A checkpoint that cannot be written is not fatal. Losing the ability to
+        resume is worse than not having it, but it is far better than losing an
+        episode that is otherwise running fine.
+        """
+        try:
+            environment.save_to(paths.savegame_file)
+        except Exception as error:
+            self._progress(f"  checkpoint skipped: {error}")
+            return
+
+        state = environment.checkpoint_state()
+        state.update(
+            {
+                "scenario_id": scenario.scenario_id,
+                "scenario_digest": scenario.digest,
+                "total_turns": total_turns,
+                "benchmark_version": BENCHMARK_VERSION,
+                "protocol_version": PROTOCOL_VERSION,
+                "agent_config_digest": self.config.agent.digest,
+                "provider_config_digest": self.provider.config_digest(),
+                "initial_financial": dict(initial_financial),
+                "memory": memory.snapshot(),
+                "feedback": feedback.to_dict() if feedback else None,
+            }
+        )
+        self.artifacts.write_checkpoint(paths, state)
+
+    #: Checkpoint fields that must match this run for a resume to be honest.
+    #: Each one, if it differed, would blend two experiments into one recorded
+    #: result: a changed world, a changed harness, a changed agent or a changed
+    #: model are all reasons the second half would not belong with the first.
+    _CHECKPOINT_GUARDS: tuple[tuple[str, str], ...] = (
+        ("scenario_digest", "the scenario's parameters changed"),
+        ("benchmark_version", "the benchmark version changed"),
+        ("protocol_version", "the protocol version changed"),
+        ("agent_config_digest", "the agent configuration changed"),
+        ("provider_config_digest", "the provider configuration changed"),
+        ("openttd_version", "the pinned OpenTTD version changed"),
+    )
+
+    def _usable_checkpoint(
+        self, paths: EpisodePaths, scenario: Scenario, total_turns: int
+    ) -> dict[str, Any] | None:
+        """A checkpoint this run may legitimately continue from, or None.
+
+        Every guard here is a reason the recorded episode would otherwise be two
+        different experiments stitched together at the seam.
+        """
+        if not self.config.resume:
+            return None
+        checkpoint = self.artifacts.read_checkpoint(paths)
+        if checkpoint is None:
+            return None
+
+        current = {
             "scenario_digest": scenario.digest,
-            "agent_config_digest": self.config.agent.digest,
-            "provider_config_digest": self.provider.config_digest(),
             "benchmark_version": BENCHMARK_VERSION,
             "protocol_version": PROTOCOL_VERSION,
+            "agent_config_digest": self.config.agent.digest,
+            "provider_config_digest": self.provider.config_digest(),
+            "openttd_version": OPENTTD_PINNED_VERSION,
         }
-        for key, value in expected.items():
-            if checkpoint.get(key) != value:
-                self._progress(
-                    f"  checkpoint rejected: {key} was {checkpoint.get(key)!r}, expected {value!r}"
-                )
-                return False
-        if "environment" not in checkpoint or "memory" not in checkpoint:
-            return False
+        for key, reason in self._CHECKPOINT_GUARDS:
+            if checkpoint.get(key) != current[key]:
+                self._progress(f"  discarding checkpoint: {reason}")
+                self.artifacts.clear_checkpoint(paths)
+                return None
 
-        # The world snapshot and the turn counter must agree. They are written
-        # together, so disagreement means the file was edited or two writes were
-        # interleaved -- and resuming would replay the wrong number of turns
-        # against the wrong world, which no later check would catch.
-        claimed = int(checkpoint.get("turns_completed", 0))
-        snapshot_turn = checkpoint["environment"].get("turn")
-        if snapshot_turn is not None and int(snapshot_turn) != claimed:
-            self._progress(
-                f"  checkpoint rejected: claims {claimed} turns but its world is at "
-                f"turn {snapshot_turn}"
-            )
-            return False
-        return True
+        turn = int(checkpoint.get("turn", 0))
+        if not 0 < turn < total_turns:
+            # Zero has nothing to resume; at or beyond the limit the episode was
+            # already over and the run should be recomputing its result, not
+            # playing on past the horizon the agent was told about.
+            self.artifacts.clear_checkpoint(paths)
+            return None
+        if int(checkpoint.get("total_turns", total_turns)) != total_turns:
+            self._progress("  discarding checkpoint: the turn limit changed")
+            self.artifacts.clear_checkpoint(paths)
+            return None
+        # The recorded turns have to reach the checkpoint, or there is no
+        # transcript position to pair the saved world with.
+        if self.artifacts.completed_turns(paths) < turn:
+            self._progress("  discarding checkpoint: its turn artefacts are missing")
+            self.artifacts.clear_checkpoint(paths)
+            return None
+        return checkpoint
 
     def _load_turn_records(self, paths: EpisodePaths, turns: int) -> list[TurnData]:
         records: list[TurnData] = []
@@ -648,8 +726,6 @@ class BenchmarkRunner:
             episode=EpisodeData.from_dict(data["episode"]),
             metrics=dict(data.get("metrics") or {}),
             metric_errors=dict(data.get("metric_errors") or {}),
-            composite=dict(data.get("composite") or {}),
-            resumed_from_turn=int(data.get("resumed_from_turn", 0)),
         )
 
     # -- summary and report ------------------------------------------------
@@ -696,9 +772,9 @@ class BenchmarkRunner:
                     "seed": result.seed,
                     "termination_reason": result.episode.termination_reason,
                     "turns": result.episode.turn_count,
-                    "composite": result.composite.get("score", 0.0),
                     "company_value": result.episode.final.company_value,
                     "metrics": result.metrics,
+                    "series": turn_series(result.episode),
                 }
                 for result in results
             ],
@@ -720,6 +796,8 @@ class BenchmarkRunner:
     def close(self) -> None:
         if self._provider is not None:
             self._provider.close()
+
+
 
 
 class _ScenarioView:

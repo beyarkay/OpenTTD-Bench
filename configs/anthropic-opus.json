@@ -1,7 +1,13 @@
 {
   "run_name": "opus5",
-  "environment": "sim",
-  "provider": { "name": "anthropic", "model": "claude-opus-5" },
+  "environment_options": {
+    "allow_preview": true,
+    "work_dir": "/tmp/openttd-bench/anthropic-opus"
+  },
+  "provider": {
+    "name": "anthropic",
+    "model": "claude-opus-5"
+  },
   "inference": {
     "thinking": "medium",
     "max_output_tokens": 16000,

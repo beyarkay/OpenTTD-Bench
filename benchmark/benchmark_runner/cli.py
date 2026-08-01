@@ -10,7 +10,7 @@ from __future__ import annotations
 import argparse
 import sys
 from pathlib import Path
-from typing import Any, Sequence
+from typing import Any, Callable, Sequence
 
 from ..core.jsonio import dumps, write_json
 from ..version import BENCHMARK_VERSION, version_manifest
@@ -31,7 +31,6 @@ def build_parser() -> argparse.ArgumentParser:
     run.add_argument("--provider", help="provider name, e.g. anthropic")
     run.add_argument("--model", help="model identifier")
     run.add_argument("--run-name", help="label for the run")
-    run.add_argument("--environment", choices=("sim", "openttd"), help="environment adapter")
     run.add_argument("--scenario", action="append", dest="scenarios", help="scenario id (repeatable)")
     run.add_argument("--suite", help="scenario suite: 'all' or a family name")
     run.add_argument("--seed", action="append", type=int, dest="seeds", help="seed (repeatable)")
@@ -47,26 +46,43 @@ def build_parser() -> argparse.ArgumentParser:
     run.add_argument("--top-p", type=float, help="only for models that accept it")
     run.add_argument("--max-output-tokens", type=int)
     run.add_argument("--output-dir", help="where results are written")
-    run.add_argument("--no-resume", action="store_true", help="start fresh, ignoring checkpoints")
+    run.add_argument(
+        "--no-resume",
+        action="store_true",
+        help="replay episodes that already have results, instead of skipping them",
+    )
     run.add_argument("--fail-fast", action="store_true", help="stop on the first episode failure")
     run.add_argument("--quiet", action="store_true", help="suppress progress output")
-
-    # -- verify ------------------------------------------------------------
-    verify = subparsers.add_parser(
-        "verify", help="replay recorded episodes and confirm they reproduce bit-for-bit"
+    run.add_argument(
+        "--compare",
+        metavar="FILE",
+        help="rebuild this comparison page after every turn, so it tracks the run "
+        "as it happens rather than only once it finishes",
     )
-    verify.add_argument("path", help="a run directory or a single episode directory")
-    verify.add_argument(
-        "--lenient",
-        action="store_true",
-        help="compare state digests only; do not require every action to be re-accepted",
+    run.add_argument(
+        "--compare-from",
+        action="append",
+        metavar="DIR",
+        help="a directory of runs to include in --compare; repeatable. Defaults to "
+        "the parent of this run's output directory, where sibling runs usually live",
     )
-    verify.add_argument("--json", action="store_true", help="emit machine-readable output")
 
     # -- dashboard ---------------------------------------------------------
     dashboard = subparsers.add_parser("dashboard", help="build the cross-run dashboard/leaderboard")
     dashboard.add_argument("results_dir", help="directory containing run subdirectories")
     dashboard.add_argument("--output-dir", help="where to write index.html and leaderboard.json")
+
+    # -- comparison --------------------------------------------------------
+    compare = subparsers.add_parser(
+        "compare", help="build one page comparing every run, a line per episode"
+    )
+    compare.add_argument(
+        "results_dir",
+        nargs="+",
+        help="one or more directories containing runs or run summaries; runs still "
+        "in progress are included and labelled",
+    )
+    compare.add_argument("--output", help="where to write compare.html")
 
     # -- replay ------------------------------------------------------------
     replay = subparsers.add_parser("replay", help="render the static replay viewer")
@@ -92,8 +108,8 @@ def main(argv: Sequence[str] | None = None) -> int:
     try:
         handler = {
             "run": _cmd_run,
-            "verify": _cmd_verify,
             "dashboard": _cmd_dashboard,
+            "compare": _cmd_compare,
             "replay": _cmd_replay,
             "list": _cmd_list,
             "export-schema": _cmd_export_schema,
@@ -118,27 +134,57 @@ def _cmd_run(args: argparse.Namespace) -> int:
     config = _config_from_args(args)
     progress = (lambda message: None) if args.quiet else (lambda message: print(message, flush=True))
 
-    runner = BenchmarkRunner(config, progress=progress)
+    rebuild = _comparison_rebuilder(args, config)
+    runner = BenchmarkRunner(config, progress=progress, after_turn=rebuild)
     try:
         summary = runner.run()
     finally:
         runner.close()
 
-    aggregate = summary.get("aggregate", {}).get("overall_composite", {})
+    aggregate = summary.get("aggregate", {}).get("overall_headline", {})
     print()
     print(f"run          {summary['run_id']}")
     print(f"output       {config.output_path}")
     print(f"episodes     {summary['episode_count']} ({summary['failed_episode_count']} failed)")
     print(
-        f"composite    {aggregate.get('mean', 0):.4f} "
-        f"(95% CI {aggregate.get('ci95_low', 0):.4f}-{aggregate.get('ci95_high', 0):.4f}, "
+        f"value        £{aggregate.get('mean', 0):,.0f} "
+        f"(95% CI £{aggregate.get('ci95_low', 0):,.0f}-£{aggregate.get('ci95_high', 0):,.0f}, "
         f"n={aggregate.get('n', 0)})"
     )
     if aggregate.get("single_seed_warning"):
         print(f"WARNING      {aggregate['single_seed_warning']}")
     print(f"cost         ${summary.get('cost_usd', 0):.4f}")
     print(f"report       {config.output_path / 'report.html'}")
+
+    if rebuild is not None:
+        rebuild()
+        print(f"comparison   {args.compare}")
     return 1 if summary["failed_episode_count"] and args.fail_fast else 0
+
+
+def _comparison_rebuilder(args: argparse.Namespace, config) -> "Callable[[], None] | None":
+    """Something to call after each turn that keeps a comparison page current.
+
+    Rebuilding by hand is the step that gets forgotten, and then a page quietly
+    describes an older run. It is cheap enough to do every turn -- the page is
+    built from artefacts already on disk, against a turn that takes about a
+    minute -- so the page tracks a run as it happens.
+    """
+    if not getattr(args, "compare", None):
+        return None
+    from ..dashboard.compare import build_comparison
+
+    sources = [Path(directory) for directory in (args.compare_from or [])]
+    if not sources:
+        # Runs are usually filed as siblings under one directory, so that is the
+        # useful default when nothing else is said.
+        sources = [config.output_path.parent]
+    destination = args.compare
+
+    def rebuild() -> None:
+        build_comparison(*sources, output=destination)
+
+    return rebuild
 
 
 def _config_from_args(args: argparse.Namespace) -> RunConfig:
@@ -178,7 +224,6 @@ def _config_from_args(args: argparse.Namespace) -> RunConfig:
 
     for key, value in (
         ("run_name", args.run_name),
-        ("environment", args.environment),
         ("suite", args.suite),
         ("output_dir", args.output_dir),
     ):
@@ -201,46 +246,6 @@ def _config_from_args(args: argparse.Namespace) -> RunConfig:
 
 
 # ==========================================================================
-# verify
-# ==========================================================================
-
-
-def _cmd_verify(args: argparse.Namespace) -> int:
-    from ..replay.reconstruct import reconstruct, reconstruct_run
-
-    path = Path(args.path)
-    strict = not args.lenient
-    if (path / "turns").is_dir() or (path / "episode.json").exists():
-        results = [reconstruct(path, strict=strict)]
-    else:
-        results = reconstruct_run(path, strict=strict)
-
-    if not results:
-        print(f"no replayable episodes found under {path}", file=sys.stderr)
-        return 2
-
-    if args.json:
-        print(dumps([result.to_dict() for result in results], indent=2))
-    else:
-        for result in results:
-            print(result.summary())
-
-    failed = [result for result in results if not result.ok]
-    unverified = [result for result in results if result.unverified]
-    if not args.json:
-        print()
-        print(
-            f"{len(results) - len(failed)}/{len(results)} episodes reproduced exactly"
-            + (f"; {len(unverified)} unverifiable" if unverified else "")
-        )
-    return 1 if failed else 0
-
-
-# ==========================================================================
-# dashboard / replay / listings
-# ==========================================================================
-
-
 def _cmd_dashboard(args: argparse.Namespace) -> int:
     from ..dashboard.build import build
 
@@ -253,6 +258,27 @@ def _cmd_dashboard(args: argparse.Namespace) -> int:
         print(
             "note: submissions use different agent configurations; differences between them "
             "are not attributable to the model alone"
+        )
+    return 0
+
+
+def _cmd_compare(args: argparse.Namespace) -> int:
+    from ..dashboard.compare import build_comparison, collect
+
+    destination = build_comparison(*args.results_dir, output=args.output)
+    episodes = collect(args.results_dir)
+    models = {episode.model for episode in episodes}
+    running = sum(1 for episode in episodes if episode.in_flight)
+    print(f"wrote {destination}")
+    print(f"{len(episodes)} episode(s) across {len(models)} model(s)")
+    if running:
+        print(f"{running} still being played; their lines end where the run has got to")
+    protocols = {episode.protocol_version for episode in episodes}
+    if len(protocols) > 1:
+        print(
+            f"note: these runs span protocol versions {', '.join(sorted(protocols))}; "
+            "the observation changed shape between them, so differences across that "
+            "line are not evidence about a model"
         )
     return 0
 

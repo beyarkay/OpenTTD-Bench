@@ -8,7 +8,8 @@ The rules the brief sets are enforced here rather than left to the reader:
 * every leaderboard row carries n, mean, median, best, worst, 95% CI and
   coefficient of variation across seeds;
 * rows built from fewer than three seeds are flagged inline;
-* the composite is always rendered next to its constituent groups;
+* the headline is OpenTTD's own company value, so a ranking is a ranking on
+  the game's own figure rather than on weights this benchmark chose;
 * rows are grouped by **agent configuration digest**, and rows with different
   digests are visually separated with an explanation -- comparing a stateful
   256k-memory run against a stateless one is not comparing two models;
@@ -25,14 +26,17 @@ from pathlib import Path
 from typing import Any, Iterable
 
 from ..core.jsonio import read_json, write_json
-from ..metrics.aggregate import aggregate_metric
-from ..version import COMPOSITE_SCORE_VERSION
+from ..metrics.aggregate import HEADLINE_METRIC, aggregate_metric
 from .assets import style_tag
 from .charts import bar_chart
 
 
 def _escape(value: object) -> str:
     return html.escape(str(value), quote=True)
+
+
+def _money(value: float) -> str:
+    return f"£{int(value):,}"
 
 
 @dataclass
@@ -44,7 +48,7 @@ class Submission:
     model: str
     benchmark_version: str
     protocol_version: str
-    environment: str
+    openttd_version: str
     agent_digest: str
     memory_mode: str
     memory_budget: int
@@ -55,8 +59,7 @@ class Submission:
     scenario_count: int
     episode_count: int
     seeds: tuple[int, ...]
-    composite: dict[str, Any]
-    group_scores: dict[str, float]
+    headline: dict[str, Any]
     metrics: dict[str, dict[str, Any]]
     cost_usd: float
     pricing_known: bool
@@ -72,17 +75,17 @@ class Submission:
 
     @property
     def cost_efficiency(self) -> float:
-        """Composite score per dollar. Zero when the price is unknown."""
+        """Company value per dollar of inference. Zero when the price is unknown."""
         if not self.pricing_known or self.cost_usd <= 0:
             return 0.0
-        return float(self.composite.get("mean", 0.0)) / self.cost_usd
+        return float(self.headline.get("mean", 0.0)) / self.cost_usd
 
     @property
     def token_efficiency(self) -> float:
-        """Composite score per million tokens -- the price-free counterpart."""
+        """Company value per million tokens -- the price-free counterpart."""
         if self.total_tokens <= 0:
             return 0.0
-        return float(self.composite.get("mean", 0.0)) / (self.total_tokens / 1_000_000)
+        return float(self.headline.get("mean", 0.0)) / (self.total_tokens / 1_000_000)
 
     def to_dict(self) -> dict[str, Any]:
         return {
@@ -91,7 +94,7 @@ class Submission:
             "model": self.model,
             "benchmark_version": self.benchmark_version,
             "protocol_version": self.protocol_version,
-            "environment": self.environment,
+            "openttd_version": self.openttd_version,
             "agent_config_digest": self.agent_digest,
             "agent": {
                 "memory_mode": self.memory_mode,
@@ -105,8 +108,8 @@ class Submission:
             "episode_count": self.episode_count,
             "failed_episode_count": self.failed_episode_count,
             "seeds": list(self.seeds),
-            "composite": self.composite,
-            "composite_group_scores": self.group_scores,
+            "headline_metric": HEADLINE_METRIC,
+            "headline": self.headline,
             "cost_usd": self.cost_usd,
             "pricing_known": self.pricing_known,
             "total_tokens": self.total_tokens,
@@ -143,14 +146,11 @@ def load_submission(summary_path: Path) -> Submission:
     # Pool per-episode metric values so leaderboard statistics describe the true
     # distribution over episodes rather than an average of per-scenario means.
     pooled: dict[str, list[float]] = {}
-    group_totals: dict[str, list[float]] = {}
     seeds: set[int] = set()
     for data in scenarios.values():
         seeds.update(int(seed) for seed in data.get("seeds") or [])
         for name, entry in (data.get("metrics") or {}).items():
             pooled.setdefault(name, []).extend(float(value) for value in entry.get("values") or [])
-        for name, value in ((data.get("composite") or {}).get("group_scores") or {}).items():
-            group_totals.setdefault(name, []).append(float(value))
 
     metrics = {
         name: aggregate_metric(name, values).to_dict(include_values=False)
@@ -162,7 +162,7 @@ def load_submission(summary_path: Path) -> Submission:
         model=str(provider.get("model", "?")),
         benchmark_version=str((manifest.get("versions") or {}).get("benchmark_version", "?")),
         protocol_version=str((manifest.get("versions") or {}).get("protocol_version", "?")),
-        environment=str(config.get("environment", "?")),
+        openttd_version=str((manifest.get("versions") or {}).get("openttd_pinned_version", "?")),
         agent_digest=str(agent.get("digest", "?")),
         memory_mode=str(agent.get("memory_mode", "?")),
         memory_budget=int(agent.get("memory_budget_tokens", 0)),
@@ -174,10 +174,7 @@ def load_submission(summary_path: Path) -> Submission:
         episode_count=int(summary.get("episode_count", 0)),
         failed_episode_count=int(summary.get("failed_episode_count", 0)),
         seeds=tuple(sorted(seeds)),
-        composite=(aggregate.get("overall_composite") or {}),
-        group_scores={
-            name: round(sum(values) / len(values), 6) for name, values in sorted(group_totals.items())
-        },
+        headline=(aggregate.get("overall_headline") or {}),
         metrics=metrics,
         cost_usd=float(summary.get("cost_usd", 0.0)),
         pricing_known=bool((provider.get("pricing") or {}).get("pricing_known", False)),
@@ -198,16 +195,16 @@ def discover_summaries(results_dir: Path) -> list[Path]:
 def build_leaderboard(submissions: Iterable[Submission]) -> dict[str, Any]:
     """The machine-readable leaderboard."""
     entries = sorted(
-        submissions, key=lambda item: -float(item.composite.get("mean", 0.0))
+        submissions, key=lambda item: -float(item.headline.get("mean", 0.0))
     )
     digests = {entry.agent_digest for entry in entries}
     return {
-        # Named explicitly so a stored leaderboard is self-describing: a composite
+        # Named explicitly so a stored leaderboard is self-describing: a headline
         # is only meaningful next to the version of the definition that produced it.
-        "composite_version": COMPOSITE_SCORE_VERSION,
+        "headline_metric": HEADLINE_METRIC,
         "benchmark_versions": sorted({entry.benchmark_version for entry in entries}),
         "note": (
-            "Rows are ranked by mean composite score across all episodes. Every row shows n, "
+            "Rows are ranked by mean company value across all episodes. Every row shows n, "
             "median, best, worst, the 95% confidence interval and the coefficient of variation "
             "across seeds. A single-seed row is not a model score."
         ),
@@ -224,7 +221,7 @@ def build_leaderboard(submissions: Iterable[Submission]) -> dict[str, Any]:
 
 def render_dashboard(submissions: list[Submission]) -> str:
     """Render the comparison dashboard as a single HTML document."""
-    entries = sorted(submissions, key=lambda item: -float(item.composite.get("mean", 0.0)))
+    entries = sorted(submissions, key=lambda item: -float(item.headline.get("mean", 0.0)))
     body = [
         "<header><h1>OpenTTD-Bench leaderboard</h1>"
         '<p class="subtitle">Long-horizon strategic planning over thousands of decisions. '
@@ -236,14 +233,13 @@ def render_dashboard(submissions: list[Submission]) -> str:
 
     body.append(_comparability_notice(entries))
     body.append(_main_table(entries))
-    body.append(_composite_groups(entries))
     body.append(_charts(entries))
     body.append(_cost_tables(entries))
     body.append(_headline_metrics(entries))
     body.append(
         "<footer>Aggregates are means across every episode in a run, with Student-t 95% "
-        "intervals. Composite scores are only comparable within a single "
-        "<code>CompositeScore</code> version and benchmark version, both shown per row."
+        "intervals. Company value is OpenTTD's own figure, and is only comparable within "
+        "a single pinned OpenTTD version and benchmark version, both shown per row."
         "</footer>"
     )
     return _document("OpenTTD-Bench leaderboard", "".join(body))
@@ -296,7 +292,7 @@ def _comparability_notice(entries: list[Submission]) -> str:
 def _main_table(entries: list[Submission]) -> str:
     rows: list[str] = []
     for index, entry in enumerate(entries, start=1):
-        composite = entry.composite
+        headline = entry.headline
         flag = ""
         if len(entry.seeds) < 2:
             flag = '<span class="pill bad">single seed</span>'
@@ -306,13 +302,13 @@ def _main_table(entries: list[Submission]) -> str:
             f"<tr><td class='num'>{index}</td>"
             f"<td><strong>{_escape(entry.model)}</strong><br>"
             f'<span class="small muted">{_escape(entry.provider)}</span></td>'
-            f'<td class="num">{composite.get("mean", 0):.3f} {flag}</td>'
-            f'<td class="num">{composite.get("median", 0):.3f}</td>'
-            f'<td class="num">{composite.get("max", 0):.3f}</td>'
-            f'<td class="num">{composite.get("min", 0):.3f}</td>'
-            f'<td class="num">{composite.get("ci95_low", 0):.3f}&ndash;{composite.get("ci95_high", 0):.3f}</td>'
-            f'<td class="num">{composite.get("cv", 0):.3f}</td>'
-            f'<td class="num">{composite.get("n", 0)}</td>'
+            f'<td class="num">{_money(headline.get("mean", 0))} {flag}</td>'
+            f'<td class="num">{_money(headline.get("median", 0))}</td>'
+            f'<td class="num">{_money(headline.get("max", 0))}</td>'
+            f'<td class="num">{_money(headline.get("min", 0))}</td>'
+            f'<td class="num">{_money(headline.get("ci95_low", 0))}&ndash;{_money(headline.get("ci95_high", 0))}</td>'
+            f'<td class="num">{headline.get("cv", 0):.3f}</td>'
+            f'<td class="num">{headline.get("n", 0)}</td>'
             f'<td class="num">{len(entry.seeds)}</td>'
             f'<td class="small"><code>{_escape(entry.agent_digest[:8])}</code><br>'
             f'<span class="muted">{_escape(entry.memory_mode)}/{entry.memory_budget // 1000}k, '
@@ -331,40 +327,16 @@ def _main_table(entries: list[Submission]) -> str:
     )
 
 
-def _composite_groups(entries: list[Submission]) -> str:
-    """The composite's constituents, always shown beside the composite itself."""
-    names = sorted({name for entry in entries for name in entry.group_scores})
-    if not names:
-        return ""
-    header = "".join(f'<th class="num">{_escape(name)}</th>' for name in names)
-    rows = "".join(
-        f"<tr><td>{_escape(entry.model)}</td>"
-        f'<td class="num">{entry.composite.get("mean", 0):.3f}</td>'
-        + "".join(
-            f'<td class="num">{entry.group_scores.get(name, 0.0):.3f}</td>' for name in names
-        )
-        + "</tr>"
-        for entry in entries
-    )
-    return (
-        "<h2>Composite constituents</h2>"
-        '<div class="panel"><p class="small muted">The composite is a transparent weighted sum. '
-        "It is shown here beside each of its groups so it is never quoted alone.</p>"
-        '<div class="scroll"><table><thead><tr><th>Model</th><th class="num">composite</th>'
-        f"{header}</tr></thead><tbody>{rows}</tbody></table></div></div>"
-    )
-
-
 def _charts(entries: list[Submission]) -> str:
-    composite_items = [(entry.model, float(entry.composite.get("mean", 0.0))) for entry in entries]
+    value_items = [(entry.model, float(entry.headline.get("mean", 0.0))) for entry in entries]
     intervals = [
-        (float(entry.composite.get("ci95_low", 0.0)), float(entry.composite.get("ci95_high", 0.0)))
+        (float(entry.headline.get("ci95_low", 0.0)), float(entry.headline.get("ci95_high", 0.0)))
         for entry in entries
     ]
     value_items = [(entry.model, entry.value_gained) for entry in entries]
     return (
         '<div class="panel">'
-        f'{bar_chart(composite_items, title="Mean composite score (95% CI)", error_bars=intervals)}'
+        f'{bar_chart(value_items, title="Mean company value (GBP)")}'
         f'{bar_chart(value_items, title="Mean company value gained (GBP)")}'
         "</div>"
     )
@@ -377,14 +349,14 @@ def _cost_tables(entries: list[Submission]) -> str:
     cost_rows = "".join(
         f"<tr><td>{_escape(entry.model)}</td>"
         f'<td class="num">${entry.cost_usd:.2f}</td>'
-        f'<td class="num">{entry.composite.get("mean", 0):.3f}</td>'
+        f'<td class="num">{_money(entry.headline.get("mean", 0))}</td>'
         f'<td class="num">{entry.cost_efficiency:.4f}</td></tr>'
         for entry in sorted(priced, key=lambda item: -item.cost_efficiency)
     )
     token_rows = "".join(
         f"<tr><td>{_escape(entry.model)}</td>"
         f'<td class="num">{entry.total_tokens:,}</td>'
-        f'<td class="num">{entry.composite.get("mean", 0):.3f}</td>'
+        f'<td class="num">{_money(entry.headline.get("mean", 0))}</td>'
         f'<td class="num">{entry.token_efficiency:.4f}</td></tr>'
         for entry in sorted(entries, key=lambda item: -item.token_efficiency)
     )
@@ -400,15 +372,15 @@ def _cost_tables(entries: list[Submission]) -> str:
     return (
         "<h2>Cost-constrained view</h2>"
         f'{missing_note}<div class="panel"><div class="scroll"><table><thead><tr>'
-        '<th>Model</th><th class="num">run cost</th><th class="num">composite</th>'
-        '<th class="num">composite per $</th></tr></thead>'
+        '<th>Model</th><th class="num">run cost</th><th class="num">company value</th>'
+        '<th class="num">value per $</th></tr></thead>'
         f"<tbody>{cost_rows or '<tr><td colspan=4 class=muted>no priced runs</td></tr>'}</tbody>"
         "</table></div></div>"
         "<h2>Fixed inference-budget view</h2>"
         '<div class="panel"><p class="small muted">Provider-independent: compares score per '
         "token consumed, so local and hosted models can be ranked on the same axis.</p>"
         '<div class="scroll"><table><thead><tr><th>Model</th><th class="num">total tokens</th>'
-        '<th class="num">composite</th><th class="num">composite per Mtok</th></tr></thead>'
+        '<th class="num">company value</th><th class="num">value per Mtok</th></tr></thead>'
         f"<tbody>{token_rows}</tbody></table></div></div>"
     )
 

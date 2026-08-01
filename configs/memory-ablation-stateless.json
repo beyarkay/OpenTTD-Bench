@@ -1,9 +1,21 @@
 {
   "run_name": "opus5-stateless",
-  "environment": "sim",
-  "provider": { "name": "anthropic", "model": "claude-opus-5" },
-  "inference": { "thinking": "medium", "max_output_tokens": 16000 },
-  "agent": { "memory_mode": "stateless", "memory_budget_tokens": 0 },
+  "environment_options": {
+    "allow_preview": true,
+    "work_dir": "/tmp/openttd-bench/memory-ablation-stateless"
+  },
+  "provider": {
+    "name": "anthropic",
+    "model": "claude-opus-5"
+  },
+  "inference": {
+    "thinking": "medium",
+    "max_output_tokens": 16000
+  },
+  "agent": {
+    "memory_mode": "stateless",
+    "memory_budget_tokens": 0
+  },
   "suite": "all",
   "output_dir": "results"
 }
